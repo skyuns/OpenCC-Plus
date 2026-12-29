@@ -53,24 +53,16 @@ jobs:
             -o opencc-plus.exe
           ls -lh opencc-plus.exe
 
-      - name: Package zip and compute SHA-256
+      - name: Compute SHA-256
         run: |
           set -euo pipefail
-          python3 - <<'PY'
-          import zipfile
-          with zipfile.ZipFile("OpenCC_Plus-win64.zip", "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
-              zf.write("opencc-plus.exe", arcname="opencc-plus.exe")
-          PY
           sha256sum opencc-plus.exe | tee opencc-plus.exe.sha256
-          sha256sum OpenCC_Plus-win64.zip | tee OpenCC_Plus-win64.zip.sha256
 
       - name: Upload OpenCC-Plus artifact
         uses: actions/upload-artifact@v4
         with:
-          name: OpenCC-Plus-win64
+          name: OpenCC-Plus-win64-mingw
           path: |
             opencc-plus.exe
             opencc-plus.exe.sha256
-            OpenCC_Plus-win64.zip
-            OpenCC_Plus-win64.zip.sha256
           if-no-files-found: error
