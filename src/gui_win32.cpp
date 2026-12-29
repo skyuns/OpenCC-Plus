@@ -1,0 +1,3633 @@
+#ifdef _WIN32
+
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+
+#include "gui_win32.hpp"
+
+#include <windows.h>
+#include <windowsx.h>
+#include <commctrl.h>
+#include <commdlg.h>
+#include <richedit.h>
+#include <shellapi.h>
+#include <shlwapi.h>
+#include <uxtheme.h>
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <cwctype>
+#include <memory>
+#include <mutex>
+#include <set>
+#include <sstream>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "config_engine.hpp"
+#include "encoding.hpp"
+#include "platform_io.hpp"
+#include "stream_engine.hpp"
+#include "utf8_util.hpp"
+
+namespace opencc_plus {
+namespace {
+
+constexpr const wchar_t* kAppVerW = L"0.0.5.0";
+constexpr const wchar_t* kGitHubUrl = L"https://github.com/skyuns/OpenCC-Plus";
+constexpr int IDI_APPICON = 101;
+constexpr size_t kLiveConvertMaxChars = 500 * 1024;
+constexpr size_t kTextPasteMaxBytes = 4 * 1024 * 1024;
+constexpr size_t kSegViewMaxBytes = 200 * 1024;
+constexpr size_t kDiffMaxChars = 40 * 1024;
+constexpr int kMruCount = 6;
+
+constexpr UINT_PTR kTimerLiveConvert = 1;
+constexpr UINT_PTR kTimerCopyResetLeft = 2;
+constexpr UINT_PTR kTimerCopyResetRight = 3;
+
+constexpr UINT WM_APP_PROGRESS = WM_APP + 10;
+constexpr UINT WM_APP_CONVERT_DONE = WM_APP + 11;
+
+// Dual Morandi Theme Palettes
+struct ThemeColors {
+  COLORREF bg;
+  COLORREF panel;
+  COLORREF subPanel;
+  COLORREF border;
+  COLORREF text;
+  COLORREF muted;
+  COLORREF accent;
+  COLORREF accentHover;
+  COLORREF accentSoft;
+  COLORREF accentBorder;
+  COLORREF diffDelFg;
+  COLORREF diffDelBg;
+  COLORREF diffInsFg;
+  COLORREF diffInsBg;
+};
+
+// File Conversion: Warm Morandi cream + deep teal
+constexpr ThemeColors kThemeFiles = {
+    RGB(0xF6, 0xF3, 0xEC), RGB(0xFF, 0xFF, 0xFF), RGB(0xF3, 0xF0, 0xE8),
+    RGB(0xDD, 0xD5, 0xC7), RGB(0x3F, 0x3D, 0x3A), RGB(0x74, 0x70, 0x68),
+    RGB(0x21, 0x4D, 0x4C), RGB(0x1A, 0x3E, 0x3D), RGB(0xDF, 0xEB, 0xE8),
+    RGB(0x9E, 0xBE, 0xB8), RGB(0xB8, 0x54, 0x5C), RGB(0xFB, 0xE8, 0xE8),
+    RGB(0x21, 0x4D, 0x4C), RGB(0xDD, 0xF0, 0xED)};
+
+// Text Conversion: Cool Morandi mist-blue + slate blue
+constexpr ThemeColors kThemeText = {
+    RGB(0xEB, 0xF1, 0xF6), RGB(0xFF, 0xFF, 0xFF), RGB(0xE3, 0xEB, 0xF3),
+    RGB(0xC3, 0xD1, 0xE0), RGB(0x33, 0x3F, 0x4B), RGB(0x63, 0x73, 0x82),
+    RGB(0x32, 0x5A, 0x82), RGB(0x26, 0x47, 0x68), RGB(0xDC, 0xE8, 0xF5),
+    RGB(0x96, 0xB5, 0xD4), RGB(0xB8, 0x54, 0x5C), RGB(0xFB, 0xE8, 0xE8),
+    RGB(0x32, 0x5A, 0x82), RGB(0xDC, 0xEA, 0xF7)};
+
+constexpr COLORREF kColBlueText = RGB(0x26, 0x54, 0x86);
+constexpr COLORREF kColCoralBg = RGB(0xFC, 0xEC, 0xE6);
+constexpr COLORREF kColCoralText = RGB(0x8A, 0x4A, 0x33);
+constexpr COLORREF kColCopyBg = RGB(0xD4, 0xED, 0xDA);
+constexpr COLORREF kColCopyText = RGB(0x15, 0x57, 0x24);
+constexpr COLORREF kColWarnText = RGB(0x9A, 0x5B, 0x13);
+
+enum class UiLang { ZhTw = 0, ZhCn = 1, En = 2 };
+enum class ThreadMode { AutoMinus2 = 0, All = 1, Single = 2 };
+
+struct UiStrings {
+  const wchar_t* tabFiles;
+  const wchar_t* tabText;
+  const wchar_t* settings;
+  const wchar_t* langLbl;
+  const wchar_t* targetFilesTitle;
+  const wchar_t* fileListTitle;
+  const wchar_t* logShort;
+  const wchar_t* src;
+  const wchar_t* dst;
+  const wchar_t* phrases;
+  const wchar_t* jieba;
+  const wchar_t* mode;
+  const wchar_t* recent;
+  const wchar_t* sealHint;
+  const wchar_t* addFiles;
+  const wchar_t* clearList;
+  const wchar_t* refresh;
+  const wchar_t* batchListTitle;
+  const wchar_t* inEnc;
+  const wchar_t* outEnc;
+  const wchar_t* encAuto;
+  const wchar_t* encSame;
+  const wchar_t* encUtf8NoBom;
+  const wchar_t* encUtf8Bom;
+  const wchar_t* previewTitle;
+  const wchar_t* previewOpenErr;
+  const wchar_t* previewDecodeErr;
+  const wchar_t* startConv;
+  const wchar_t* cancel;
+  const wchar_t* openDir;
+  const wchar_t* fileInitHint;
+  const wchar_t* noShareWarn;
+  const wchar_t* selectFilesHint;
+  const wchar_t* loadingDict;
+  const wchar_t* cancelling;
+  const wchar_t* inTextTitle;
+  const wchar_t* outTextTitle;
+  const wchar_t* paste;
+  const wchar_t* copy;
+  const wchar_t* copied;
+  const wchar_t* clear;
+  const wchar_t* swap;
+  const wchar_t* liveConv;
+  const wchar_t* convertNow;
+  const wchar_t* showDiff;
+  const wchar_t* showSeg;
+  const wchar_t* showCand;
+  const wchar_t* textInitHint;
+  const wchar_t* textCleared;
+  const wchar_t* textTooLarge;
+  const wchar_t* loadFailed;
+  const wchar_t* langNames[6];
+  const wchar_t* noOpenccFound;
+  const wchar_t* dictDatePrefix;
+  const wchar_t* exeDatePrefix;
+  // Settings
+  const wchar_t* setTitle;
+  const wchar_t* setTofu;
+  const wchar_t* setNormGroup;
+  const wchar_t* setNormDef;
+  const wchar_t* setNormOn;
+  const wchar_t* setNormOff;
+  const wchar_t* setSegGroup;
+  const wchar_t* setSegDef;
+  const wchar_t* setSegJieba;
+  const wchar_t* setSegMmseg;
+  const wchar_t* setThrGroup;
+  const wchar_t* setThrAutoM2;
+  const wchar_t* setThrAll;
+  const wchar_t* setThrSingle;
+  const wchar_t* setKeepEol;
+  const wchar_t* setChunkLbl;
+  const wchar_t* setChunk256;
+  const wchar_t* setChunk512;
+  const wchar_t* setChunk1024;
+  const wchar_t* setExtLbl;
+  const wchar_t* setWriteLog;
+  const wchar_t* setReset;
+  const wchar_t* setSave;
+  const wchar_t* setCancel;
+  const wchar_t* setWarnTitle;
+  const wchar_t* setWarnMsg;
+  // Help
+  const wchar_t* helpTitle;
+  const wchar_t* helpBody;
+  const wchar_t* helpMore;
+  const wchar_t* helpAuthor;
+  const wchar_t* helpClose;
+};
+
+const UiStrings kStrZhTw = {
+    L"檔案轉換", L"文字轉換", L"設定", L"語系",
+    L"要轉換的文字檔（可拖放）",
+    L"資料夾下的文字檔清單", L"紀錄",
+    L"來源", L"目標", L"轉換地域詞彙", L"結巴分詞 (Jieba)", L"模式",
+    L"最近：", L"※ 顯示小篆（seal）字元需安裝 Unicode 18.0 小篆字型（如 Sealie）。",
+    L"瀏覽...", L"清除", L"重新整理", L"資料夾下的文字檔清單", L"輸入編碼", L"輸出編碼", L"自動偵測", L"同輸入編碼",
+    L"UTF-8 (無 BOM)", L"UTF-8 (BOM)", L"預覽（部分內容）", L"預覽（無法開啟檔案）", L"(無法以此編碼解碼預覽)",
+    L"開始轉換", L"取消", L"開啟輸出資料夾",
+    L"已自動列出同目錄文字檔；可用 Ctrl/Shift 多選或拖放加入檔案（輸出自動加後綴，不覆蓋原檔）。",
+    L"※ 找不到 share/opencc/ 詞庫資料夾，請將 opencc-plus.exe 放進官方 OpenCC 的 bin/ 資料夾內。",
+    L"請先選取或拖放要轉換的檔案。", L"正在載入詞庫...", L"正在取消...",
+    L"原文輸入", L"轉換結果", L"貼上", L"複製", L"已複製", L"清空", L"⇄ 交換",
+    L"即時轉換", L"立即轉換", L"顯示差異 (Diff)", L"檢視分詞 (/)", L"候選字",
+    L"請貼上或輸入文字。", L"已清空。",
+    L"文字超過 500 KB，已暫停即時轉換；請按「立即轉換」或改用「檔案轉換」分頁。", L"載入失敗：",
+    {L"簡體 (s)", L"繁體 (t)", L"台灣 (tw)", L"香港 (hk)", L"日本 (jp)", L"小篆 (seal)"},
+    L"未偵測到 OpenCC 詞庫", L"詞庫: ", L"詞庫: OpenCC ",
+    L"進階設定（僅套用 GUI，CLI 不讀取）",
+    L"啟用擴充字（豆腐字風險字典，僅繁轉簡）",
+    L"CJK 相容漢字正規化", L"依 JSON 預設", L"強制開啟", L"強制關閉",
+    L"分詞引擎覆寫", L"依 JSON 預設", L"強制 Jieba", L"強制 mmseg",
+    L"執行緒數", L"全部核心 - 2（預設）", L"全部核心", L"單執行緒（1）",
+    L"保留原始換行格式 (Binary I/O: LF / CRLF)",
+    L"切塊大小（多執行緒平行切塊單位）",
+    L"256 KB（低記憶體）", L"512 KB（預設）", L"1024 KB（1 MB，大檔）",
+    L"可轉換副檔名（逗號分隔，免加點）：",
+    L"寫入紀錄檔 (opencc-plus.log)",
+    L"恢復預設", L"儲存", L"取消",
+    L"副檔名警告",
+    L"偵測到可能為二進位或可執行檔的副檔名：\r\n%s\r\n轉換這類檔案可能會損壞檔案內容。確定仍要儲存嗎？",
+    L"關於 OpenCC Plus",
+    L"• 相容官方 OpenCC 1.4.2 以上（支援新版 .ocd2 與舊版 .utf8 結巴詞庫）。\r\n"
+    L"• 帶參數啟動走純 CLI 模式（不讀取 opencc-plus.ini）；雙擊直接開啟圖形介面。\r\n"
+    L"• 改善官方 1 MB - 16 字切塊斷詞問題（智慧換行 / 標點 / 詞邊界保護）。\r\n"
+    L"• 標示 * 的藍色模式為內建額外 Jieba 組合（官方未提供對應 JSON）。\r\n"
+    L"• 顯示小篆（seal）字元需安裝 Unicode 18.0 小篆字型（如 Sealie）。\r\n"
+    L"\r\n"
+    L"分工說明：\r\n"
+    L"• 方案計畫：由 Muse 草擬。\r\n"
+    L"• 邏輯程式碼、圖示、編譯與說明文件：100% Antigravity 自主生成。",
+    L"詳細說明：", L"作者：skyuns ｜ 授權：Apache-2.0 License", L"關閉"};
+
+const UiStrings kStrZhCn = {
+    L"文件转换", L"文字转换", L"设置", L"语言",
+    L"要转换的文本文件（可拖放）",
+    L"文件夹下的文本文件清单", L"记录",
+    L"来源", L"目标", L"转换地域词汇", L"结巴分词 (Jieba)", L"模式",
+    L"最近：", L"※ 显示小篆（seal）字符需安装 Unicode 18.0 小篆字体（如 Sealie）。",
+    L"浏览...", L"清除", L"刷新", L"文件夹下的文本文件清单", L"输入编码", L"输出编码", L"自动检测", L"同输入编码",
+    L"UTF-8 (无 BOM)", L"UTF-8 (BOM)", L"预览（部分内容）", L"预览（无法打开文件）", L"(无法以此编码解码预览)",
+    L"开始转换", L"取消", L"打开输出文件夹",
+    L"已自动列出同目录文本文件；可用 Ctrl/Shift 多选或拖放添加文件（输出自动加后缀，不覆盖原文件）。",
+    L"※ 找不到 share/opencc/ 词库文件夹，请将 opencc-plus.exe 放进官方 OpenCC 的 bin/ 文件夹内。",
+    L"请先选择或拖放要转换的文件。", L"正在加载词库...", L"正在取消...",
+    L"原文输入", L"转换结果", L"粘贴", L"复制", L"已复制", L"清空", L"⇄ 交换",
+    L"实时转换", L"立即转换", L"显示差异 (Diff)", L"查看分词 (/)", L"候选字",
+    L"请粘贴或输入文字。", L"已清空。",
+    L"文字超过 500 KB，已暂停实时转换；请点击“立即转换”或改用“文件转换”标签。", L"加载失败：",
+    {L"简体 (s)", L"繁体 (t)", L"台湾 (tw)", L"香港 (hk)", L"日本 (jp)", L"小篆 (seal)"},
+    L"未检测到 OpenCC 词库", L"词库: ", L"词库: OpenCC ",
+    L"高级设置（仅应用 GUI，CLI 不读取）",
+    L"启用扩充字（豆腐字风险字典，仅繁转简）",
+    L"CJK 兼容汉字正规化", L"依 JSON 默认", L"强制开启", L"强制关闭",
+    L"分词引擎覆盖", L"依 JSON 默认", L"强制 Jieba", L"强制 mmseg",
+    L"线程数", L"全部核心 - 2（默认）", L"全部核心", L"单线程（1）",
+    L"保留原始换行格式 (Binary I/O: LF / CRLF)",
+    L"切块大小（多线程并行切块单位）",
+    L"256 KB（低内存）", L"512 KB（默认）", L"1024 KB（1 MB，大档）",
+    L"可转换扩展名（逗号分隔，免加点）：",
+    L"写入记录文件 (opencc-plus.log)",
+    L"恢复默认", L"保存", L"取消",
+    L"扩展名警告",
+    L"检测到可能为二进制或可执行文件的扩展名：\r\n%s\r\n转换这类文件可能会损坏文件内容。确定仍要保存吗？",
+    L"关于 OpenCC Plus",
+    L"• 兼容官方 OpenCC 1.4.2 以上（支持新版 .ocd2 与旧版 .utf8 结巴词库）。\r\n"
+    L"• 带参数启动走纯 CLI 模式（不读取 opencc-plus.ini）；双击直接打开图形界面。\r\n"
+    L"• 改善官方 1 MB - 16 字切块断词问题（智能换行 / 标点 / 词边界保护）。\r\n"
+    L"• 标示 * 的蓝色模式为内置额外 Jieba 组合（官方未提供对应 JSON）。\r\n"
+    L"• 显示小篆（seal）字符需安装 Unicode 18.0 小篆字体（如 Sealie）。\r\n"
+    L"\r\n"
+    L"分工说明：\r\n"
+    L"• 方案计划：由 Muse 草拟。\r\n"
+    L"• 逻辑代码、图标、编译与说明文档：100% Antigravity 自主生成。",
+    L"详细说明：", L"作者：skyuns ｜ 许可：Apache-2.0 License", L"关闭"};
+
+const UiStrings kStrEn = {
+    L"File Convert", L"Text Convert", L"Settings", L"Lang",
+    L"Files to convert (drag & drop)",
+    L"Folder Text Files", L"Log",
+    L"Source", L"Target", L"Regional Phrases", L"Jieba Segment", L"Mode",
+    L"Recent:", L"※ Seal script display requires a Unicode 18.0 Small Seal font (e.g. Sealie).",
+    L"Browse...", L"Clear", L"Refresh", L"Folder Text Files", L"Input Encoding", L"Output Encoding", L"Auto-detect", L"Same as Input",
+    L"UTF-8 (no BOM)", L"UTF-8 (BOM)", L"Preview (Excerpt)", L"Preview (Cannot Open File)", L"(Cannot decode preview)",
+    L"Start Convert", L"Cancel", L"Open Output Dir",
+    L"Same-folder text files auto-listed. Use Ctrl/Shift to multi-select or drag & drop (adds suffix, never overwrites).",
+    L"※ share/opencc/ not found. Place opencc-plus.exe inside official OpenCC bin/ directory.",
+    L"Select or drop files to convert first.", L"Loading dictionaries...", L"Cancelling...",
+    L"Input Text", L"Converted Output", L"Paste", L"Copy", L"Copied", L"Clear", L"⇄ Swap",
+    L"Live Convert", L"Convert Now", L"Show Diff", L"Segments (/)", L"Candidates",
+    L"Paste or type text to convert.", L"Cleared.",
+    L"Text exceeds 500 KB; live convert paused. Click Convert Now or use File Convert.", L"Load failed: ",
+    {L"Simplified (s)", L"Traditional (t)", L"Taiwan (tw)", L"Hong Kong (hk)", L"Japanese (jp)", L"Small Seal (seal)"},
+    L"OpenCC data not found", L"Dict: ", L"Dict: OpenCC ",
+    L"Advanced Settings (GUI only; CLI ignores .ini)",
+    L"Enable extended chars (tofu-risk, T→S only)",
+    L"CJK Compatibility Normalization", L"Follow JSON", L"Force On", L"Force Off",
+    L"Segmentation Override", L"Follow JSON", L"Force Jieba", L"Force mmseg",
+    L"Threads", L"All Cores - 2 (Default)", L"All Cores", L"Single Thread (1)",
+    L"Preserve original line endings (Binary I/O: LF / CRLF)",
+    L"Chunk size (parallel processing unit)",
+    L"256 KB (Low RAM)", L"512 KB (Default)", L"1024 KB (1 MB, Large)",
+    L"Allowed extensions (comma-separated, no dot):",
+    L"Write conversion log (opencc-plus.log)",
+    L"Reset Defaults", L"Save", L"Cancel",
+    L"Extension Warning",
+    L"Detected binary/executable extensions:\r\n%s\r\nConverting these may corrupt files. Save anyway?",
+    L"About OpenCC Plus",
+    L"• Compatible with official OpenCC 1.4.2+ (supports .ocd2 & legacy .utf8\r\n"
+    L"   Jieba dicts).\r\n"
+    L"• CLI mode when launched with args (never reads opencc-plus.ini); GUI on\r\n"
+    L"   double-click.\r\n"
+    L"• Fixes official 1 MB - 16 char chunk boundary splits (smart boundary\r\n"
+    L"   protection).\r\n"
+    L"• Blue * modes are built-in extra Jieba combos not shipped in official JSON.\r\n"
+    L"• Small Seal (seal) display requires a Unicode 18.0 Seal font (e.g. Sealie).\r\n"
+    L"\r\n"
+    L"Credits:\r\n"
+    L"• Design proposal drafted by Muse.\r\n"
+    L"• Code, icon, builds & docs: 100% generated by Antigravity.",
+    L"Docs: ", L"Author: skyuns | License: Apache-2.0 License", L"Close"};
+
+const UiStrings& Tr(UiLang lang) {
+  switch (lang) {
+    case UiLang::ZhCn: return kStrZhCn;
+    case UiLang::En: return kStrEn;
+    default: return kStrZhTw;
+  }
+}
+
+enum CtrlId {
+  ID_TAB_FILES = 1001,
+  ID_TAB_TEXT,
+  ID_LBL_LANG,
+  ID_CB_UI_LANG,
+  ID_BTN_SETTINGS,
+  ID_BTN_HELP,
+
+  ID_CB_SRC = 1101,
+  ID_BTN_SWAP_LANG,
+  ID_CB_DST,
+  ID_CHK_PHRASES,
+  ID_CHK_JIEBA,
+  ID_CB_CONFIG,
+  ID_LBL_SEAL_HINT,
+
+  ID_LBL_MRU = 1150,
+  ID_BTN_MRU_0 = 1151,  // .. 1156
+
+  // File Tab
+  ID_LBL_TARGET_FILES = 1200,
+  ID_EDIT_TARGET_FILES,
+  ID_BTN_ADD_FILES,
+  ID_BTN_CLEAR_FILES,
+  ID_BTN_REFRESH_FILES,
+  ID_LBL_FILE_LIST,
+  ID_LIST_FILES,
+  ID_LBL_PREVIEW,
+  ID_EDIT_PREVIEW,
+  ID_CB_IN_ENC,
+  ID_CB_OUT_ENC,
+  ID_BTN_START_FILE,
+  ID_BTN_CANCEL_FILE,
+  ID_BTN_OPEN_DIR,
+  ID_PROGRESS_FILE,
+  ID_CHK_WRITE_LOG_MAIN,
+  ID_LBL_FILE_STATUS,
+
+  // Text Tab
+  ID_LBL_IN_TEXT = 1301,
+  ID_BTN_PASTE_IN,
+  ID_BTN_COPY_IN,
+  ID_BTN_CLEAR_IN,
+  ID_EDIT_IN_TEXT,
+  ID_LBL_OUT_TEXT,
+  ID_BTN_COPY_OUT,
+  ID_BTN_SWAP_TEXT,
+  ID_EDIT_OUT_TEXT,
+  ID_CHK_LIVE,
+  ID_BTN_CONVERT_NOW,
+  ID_CHK_DIFF,
+  ID_CHK_SEG_VIEW,
+  ID_CHK_CANDIDATES,
+  ID_EDIT_SEG_VIEW,
+  ID_LBL_TEXT_STATUS,
+
+  // Footer
+  ID_LINK_GITHUB = 1401,
+  ID_LBL_OPENCC_VER,
+  ID_LBL_VER_LEFT,
+
+  // Settings dialog
+  ID_SET_TOFU = 2001,
+  ID_SET_NORM_DEF,
+  ID_SET_NORM_ON,
+  ID_SET_NORM_OFF,
+  ID_SET_SEG_DEF,
+  ID_SET_SEG_JIEBA,
+  ID_SET_SEG_MMSEG,
+  ID_SET_THR_AUTOM2,
+  ID_SET_THR_ALL,
+  ID_SET_THR_SINGLE,
+  ID_SET_KEEP_EOL,
+  ID_SET_CHUNK_256,
+  ID_SET_CHUNK_512,
+  ID_SET_CHUNK_1024,
+  ID_SET_EXTS,
+  ID_SET_WRITE_LOG,
+  ID_SET_RESET,
+  ID_SET_OK,
+  ID_SET_CANCEL,
+
+  // Help dialog
+  ID_HELP_GITHUB = 2101,
+  ID_HELP_CLOSE,
+};
+
+struct GuiSettings {
+  bool includeTofu = false;
+  NormOverride normOverride = NormOverride::Default;
+  SegOverride segOverride = SegOverride::Default;
+  bool keepEol = true;
+  ThreadMode threadMode = ThreadMode::AutoMinus2;
+  int chunkKb = 512;
+  bool writeLog = false;
+  UiLang uiLang = UiLang::ZhTw;
+  std::string fileExts = ".txt,.text,.log,.md,.srt";
+  std::vector<std::string> mruModes;
+};
+
+struct ConfigItem {
+  std::string id;
+  std::string fileOrBase;
+  std::wstring display;
+  bool isVirtual = false;
+};
+
+struct FileJobProgress {
+  size_t fileIdx = 0;
+  size_t totalFiles = 0;
+  uint64_t bytesDone = 0;
+  uint64_t bytesTotal = 0;
+  double mbPerSec = 0.0;
+  std::wstring statusText;
+};
+
+struct FileJobResult {
+  bool cancelled = false;
+  size_t succeeded = 0;
+  size_t failed = 0;
+  double elapsedSec = 0.0;
+  std::wstring lastOutDir;
+  std::wstring summary;
+};
+
+struct GuiCandidateSpan {
+  LONG charStart = 0;
+  LONG charLen = 0;
+  size_t selectedIdx = 0;
+  std::vector<std::wstring> candidates;
+};
+
+struct AppState {
+  HWND hwnd = nullptr;
+  HINSTANCE hInst = nullptr;
+  HICON hIconBig = nullptr;
+  HICON hIconSmall = nullptr;
+  HICON hIcon32 = nullptr;
+  HICON hIcon48 = nullptr;
+  HBRUSH brBgFiles = nullptr;
+  HBRUSH brBgText = nullptr;
+  HBRUSH brPanel = nullptr;
+  HFONT fontUi = nullptr;
+  HFONT fontBold = nullptr;
+  HFONT fontTitle = nullptr;
+  HFONT fontSmall = nullptr;
+  HFONT fontMono = nullptr;
+  const wchar_t* richEditClass = L"RICHEDIT50W";
+  int dpi = 96;
+
+  std::string exeDir;
+  std::string currentDir;
+  std::vector<std::string> searchDirs;
+  bool hasShareDir = false;
+  bool hasJiebaDict = false;
+  bool hasLegacyJiebaUtf8 = false;
+  std::wstring openccVersionLabel;
+
+  GuiSettings settings;
+  std::vector<ConfigItem> configs;
+  std::vector<int> srcLangIndices;  // indices into kLangCodes
+  std::vector<int> dstLangIndices;  // dynamically filtered for selected src
+  int activeTab = 0;
+  bool syncingMode = false;
+  bool copyInFlash = false;
+  bool copyOutFlash = false;
+  bool hasUserDroppedFiles = false;
+
+  // Controls
+  HWND hTabFiles = nullptr, hTabText = nullptr, hLblLang = nullptr, hCbUiLang = nullptr, hBtnSettings = nullptr, hBtnHelp = nullptr;
+  HWND hLblSrc = nullptr, hCbSrc = nullptr, hBtnSwapLang = nullptr, hLblDst = nullptr, hCbDst = nullptr;
+  HWND hChkPhrases = nullptr, hChkJieba = nullptr, hLblCfg = nullptr, hCbConfig = nullptr, hLblSealHint = nullptr;
+  HWND hLblMru = nullptr;
+  HWND hBtnMru[kMruCount] = {};
+
+  // File Tab controls
+  HWND hLblTargetFiles = nullptr, hEditTargetFiles = nullptr;
+  HWND hBtnAddFiles = nullptr, hBtnClearFiles = nullptr, hBtnRefreshFiles = nullptr, hLblFileList = nullptr, hListFiles = nullptr;
+  HWND hLblPreview = nullptr, hEditPreview = nullptr;
+  HWND hLblInEnc = nullptr, hCbInEnc = nullptr, hLblOutEnc = nullptr, hCbOutEnc = nullptr;
+  HWND hBtnStartFile = nullptr, hBtnCancelFile = nullptr, hBtnOpenDir = nullptr;
+  HWND hProgress = nullptr, hChkWriteLogMain = nullptr, hLblFileStatus = nullptr;
+
+  // Text Tab controls
+  HWND hLblInText = nullptr, hBtnPasteIn = nullptr, hBtnCopyIn = nullptr, hBtnClearIn = nullptr, hEditInText = nullptr;
+  HWND hLblOutText = nullptr, hBtnCopyOut = nullptr, hBtnSwapText = nullptr, hEditOutText = nullptr;
+  HWND hChkLive = nullptr, hBtnConvertNow = nullptr, hChkDiff = nullptr, hChkSegView = nullptr, hChkCandidates = nullptr;
+  HWND hEditSegView = nullptr, hLblTextStatus = nullptr;
+
+  // Footer
+  HWND hLblVerLeft = nullptr, hLinkGithub = nullptr, hLblOpenccVer = nullptr;
+
+  // File state
+  std::vector<std::string> filePaths;          // always current folder's text files
+  std::vector<std::string> droppedBatchFiles;  // separate list for drag-drop / Browse...
+  std::set<std::string> recentOutputFiles;     // lowercase full paths to tint light green
+  std::vector<std::string> pendingNewOutputs;
+  std::wstring lastOutDir;
+  std::atomic<bool> jobRunning{false};
+  std::atomic<bool> cancelFlag{false};
+  std::thread worker;
+  std::mutex uiMu;
+  FileJobProgress latestProg;
+  FileJobResult latestResult;
+
+  // Cached engine for Text tab
+  std::unique_ptr<ConverterEngine> textEngine;
+  std::string textEngineKey;
+  std::string textEngineError;
+  bool updatingTextOut = false;
+  std::vector<GuiCandidateSpan> outCandidates;
+};
+
+AppState* g_app = nullptr;
+
+const ThemeColors& CurTheme() {
+  return (g_app && g_app->activeTab == 1) ? kThemeText : kThemeFiles;
+}
+
+HBRUSH CurBgBrush() {
+  return (g_app && g_app->activeTab == 1) ? g_app->brBgText : g_app->brBgFiles;
+}
+
+const UiStrings& SStr() {
+  return Tr(g_app ? g_app->settings.uiLang : UiLang::ZhTw);
+}
+
+int S(int px) {
+  return MulDiv(px, g_app ? g_app->dpi : 96, 96);
+}
+
+std::wstring FormatBytesW(uint64_t b) {
+  wchar_t buf[64];
+  if (b < 1024) swprintf(buf, 64, L"%llu B", static_cast<unsigned long long>(b));
+  else if (b < 1024 * 1024) swprintf(buf, 64, L"%.1f KB", b / 1024.0);
+  else if (b < 1024ULL * 1024 * 1024) swprintf(buf, 64, L"%.2f MB", b / (1024.0 * 1024.0));
+  else swprintf(buf, 64, L"%.2f GB", b / (1024.0 * 1024.0 * 1024.0));
+  return buf;
+}
+
+std::string ToLowerAscii(std::string s) {
+  for (char& c : s) {
+    if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+  }
+  return s;
+}
+
+std::string TrimAscii(const std::string& s) {
+  size_t a = 0, b = s.size();
+  while (a < b && (s[a] == ' ' || s[a] == '\t' || s[a] == '\r' || s[a] == '\n')) ++a;
+  while (b > a && (s[b - 1] == ' ' || s[b - 1] == '\t' || s[b - 1] == '\r' || s[b - 1] == '\n')) --b;
+  return s.substr(a, b - a);
+}
+
+std::vector<std::string> ParseExtList(const std::string& csv) {
+  std::vector<std::string> out;
+  size_t pos = 0;
+  while (pos <= csv.size()) {
+    size_t sep = csv.find_first_of(",; ", pos);
+    std::string tok = (sep == std::string::npos) ? csv.substr(pos) : csv.substr(pos, sep - pos);
+    tok = ToLowerAscii(TrimAscii(tok));
+    while (!tok.empty() && (tok[0] == '*' || tok[0] == '.')) tok.erase(0, 1);
+    if (!tok.empty()) {
+      std::string withDot = "." + tok;
+      if (std::find(out.begin(), out.end(), withDot) == out.end()) out.push_back(withDot);
+    }
+    if (sep == std::string::npos) break;
+    pos = sep + 1;
+  }
+  return out;
+}
+
+std::vector<std::string> FindDangerousExts(const std::string& csv) {
+  static const std::set<std::string> kDanger = {
+      ".zip", ".7z", ".rar", ".tar", ".gz", ".exe", ".dll", ".sys", ".msi", ".bat",
+      ".cmd", ".com", ".bin", ".iso", ".pdf", ".doc", ".docx", ".xls", ".xlsx",
+      ".ppt", ".pptx", ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".mp3", ".mp4",
+      ".avi", ".mkv", ".wav", ".flac", ".ocd2"};
+  std::vector<std::string> hits;
+  for (const auto& ext : ParseExtList(csv)) {
+    if (kDanger.count(ext)) hits.push_back(ext);
+  }
+  return hits;
+}
+
+std::string NormalizeExtCsv(const std::string& csv) {
+  auto list = ParseExtList(csv);
+  if (list.empty()) return "txt, text, log, md, srt";
+  std::string out;
+  for (size_t i = 0; i < list.size(); ++i) {
+    if (i > 0) out += ", ";
+    std::string bare = list[i];
+    if (!bare.empty() && bare[0] == '.') bare.erase(0, 1);
+    out += bare;
+  }
+  return out;
+}
+
+std::string GetIniPath() {
+  return g_app->exeDir + "\\opencc-plus.ini";
+}
+
+UiLang DetectSystemUiLang() {
+  LANGID lid = GetUserDefaultUILanguage();
+  WORD pri = PRIMARYLANGID(lid);
+  WORD sub = SUBLANGID(lid);
+  if (pri == LANG_CHINESE) {
+    if (sub == SUBLANG_CHINESE_SIMPLIFIED || sub == SUBLANG_CHINESE_SINGAPORE) return UiLang::ZhCn;
+    return UiLang::ZhTw;
+  }
+  return UiLang::En;
+}
+
+std::vector<std::string> DefaultMruList() {
+  return {"tw2sp_jieba", "s2twp_jieba", "s2tw", "tw2s", "s2t", "t2s"};
+}
+
+size_t ResolveThreadCount(ThreadMode mode) {
+  unsigned hw = std::thread::hardware_concurrency();
+  if (hw == 0) hw = 4;
+  switch (mode) {
+    case ThreadMode::Single: return 1;
+    case ThreadMode::All: return hw;
+    case ThreadMode::AutoMinus2:
+    default: return (hw > 2) ? static_cast<size_t>(hw - 2) : 1;
+  }
+}
+
+void LoadGuiSettings(GuiSettings& st) {
+  std::wstring ini = Utf8ToWide(GetIniPath());
+  st.includeTofu = GetPrivateProfileIntW(L"Engine", L"IncludeTofu", 0, ini.c_str()) != 0;
+  st.normOverride = static_cast<NormOverride>(
+      std::clamp<int>(GetPrivateProfileIntW(L"Engine", L"NormOverride", 0, ini.c_str()), 0, 2));
+  st.segOverride = static_cast<SegOverride>(
+      std::clamp<int>(GetPrivateProfileIntW(L"Engine", L"SegOverride", 0, ini.c_str()), 0, 2));
+  st.keepEol = GetPrivateProfileIntW(L"Engine", L"KeepEol", 1, ini.c_str()) != 0;
+  st.threadMode = static_cast<ThreadMode>(
+      std::clamp<int>(GetPrivateProfileIntW(L"Engine", L"ThreadMode", 0, ini.c_str()), 0, 2));
+  int rawChunk = GetPrivateProfileIntW(L"Engine", L"ChunkKb", 512, ini.c_str());
+  st.chunkKb = (rawChunk <= 384) ? 256 : (rawChunk >= 768 ? 1024 : 512);
+  st.writeLog = GetPrivateProfileIntW(L"UI", L"WriteLog", 0, ini.c_str()) != 0;
+
+  int langRaw = GetPrivateProfileIntW(L"UI", L"Language", -1, ini.c_str());
+  if (langRaw >= 0 && langRaw <= 2) {
+    st.uiLang = static_cast<UiLang>(langRaw);
+  } else {
+    st.uiLang = DetectSystemUiLang();
+  }
+
+  wchar_t extBuf[512] = {};
+  GetPrivateProfileStringW(L"UI", L"FileExts", L".txt,.text,.log,.md,.srt", extBuf, 512, ini.c_str());
+  st.fileExts = NormalizeExtCsv(WideToUtf8(extBuf));
+
+  wchar_t mruBuf[512] = {};
+  GetPrivateProfileStringW(L"UI", L"MruModes", L"", mruBuf, 512, ini.c_str());
+  st.mruModes.clear();
+  std::string mruCsv = WideToUtf8(mruBuf);
+  size_t pos = 0;
+  while (pos <= mruCsv.size() && st.mruModes.size() < kMruCount) {
+    size_t sep = mruCsv.find(',', pos);
+    std::string tok = TrimAscii(sep == std::string::npos ? mruCsv.substr(pos) : mruCsv.substr(pos, sep - pos));
+    if (!tok.empty() && std::find(st.mruModes.begin(), st.mruModes.end(), tok) == st.mruModes.end()) {
+      st.mruModes.push_back(tok);
+    }
+    if (sep == std::string::npos) break;
+    pos = sep + 1;
+  }
+  for (const auto& def : DefaultMruList()) {
+    if (st.mruModes.size() >= kMruCount) break;
+    if (std::find(st.mruModes.begin(), st.mruModes.end(), def) == st.mruModes.end()) {
+      st.mruModes.push_back(def);
+    }
+  }
+}
+
+void SaveGuiSettings(const GuiSettings& st) {
+  std::wstring ini = Utf8ToWide(GetIniPath());
+  auto putInt = [&](const wchar_t* sec, const wchar_t* key, int val) {
+    wchar_t buf[32];
+    swprintf(buf, 32, L"%d", val);
+    WritePrivateProfileStringW(sec, key, buf, ini.c_str());
+  };
+  putInt(L"Engine", L"IncludeTofu", st.includeTofu ? 1 : 0);
+  putInt(L"Engine", L"NormOverride", static_cast<int>(st.normOverride));
+  putInt(L"Engine", L"SegOverride", static_cast<int>(st.segOverride));
+  putInt(L"Engine", L"KeepEol", st.keepEol ? 1 : 0);
+  putInt(L"Engine", L"ThreadMode", static_cast<int>(st.threadMode));
+  putInt(L"Engine", L"ChunkKb", st.chunkKb);
+  putInt(L"UI", L"WriteLog", st.writeLog ? 1 : 0);
+  putInt(L"UI", L"Language", static_cast<int>(st.uiLang));
+  WritePrivateProfileStringW(L"UI", L"FileExts", Utf8ToWide(st.fileExts).c_str(), ini.c_str());
+
+  std::string mruCsv;
+  for (size_t i = 0; i < st.mruModes.size() && i < kMruCount; ++i) {
+    if (i > 0) mruCsv += ",";
+    mruCsv += st.mruModes[i];
+  }
+  WritePrivateProfileStringW(L"UI", L"MruModes", Utf8ToWide(mruCsv).c_str(), ini.c_str());
+}
+
+void AppendLogIfEnabled(const std::string& line) {
+  if (!g_app || !g_app->settings.writeLog) return;
+  std::string path = g_app->exeDir + "\\opencc-plus.log";
+  bool needBom = !IsRegularFileUtf8(path);
+  FILE* fp = OpenFileUtf8(path, "ab");
+  if (!fp) return;
+  if (needBom) std::fwrite("\xEF\xBB\xBF", 1, 3, fp);
+  SYSTEMTIME tm{};
+  GetLocalTime(&tm);
+  char ts[64];
+  std::snprintf(ts, sizeof(ts), "[%04d-%02d-%02d %02d:%02d:%02d] ",
+                tm.wYear, tm.wMonth, tm.wDay, tm.wHour, tm.wMinute, tm.wSecond);
+  std::fwrite(ts, 1, std::strlen(ts), fp);
+  std::fwrite(line.data(), 1, line.size(), fp);
+  std::fwrite("\r\n", 1, 2, fp);
+  std::fclose(fp);
+}
+
+// Pure read-only OpenCC version/date probe: NEVER executes opencc.exe!
+std::wstring FormatFileTimeDate(const FILETIME& ft) {
+  FILETIME local{};
+  SYSTEMTIME st{};
+  FileTimeToLocalFileTime(&ft, &local);
+  FileTimeToSystemTime(&local, &st);
+  wchar_t buf[32];
+  swprintf(buf, 32, L"%04d-%02d-%02d", st.wYear, st.wMonth, st.wDay);
+  return buf;
+}
+
+std::wstring ProbeOpenccVersionReadOnly(const std::string& exeDir,
+                                        const std::vector<std::string>& searchDirs) {
+  const auto& s = SStr();
+  std::wstring openccExe = Utf8ToWide(exeDir + "\\opencc.exe");
+  if (GetFileAttributesW(openccExe.c_str()) != INVALID_FILE_ATTRIBUTES) {
+    std::wstring dateSuffix;
+    WIN32_FILE_ATTRIBUTE_DATA fad{};
+    if (GetFileAttributesExW(openccExe.c_str(), GetFileExInfoStandard, &fad)) {
+      dateSuffix = L" (" + FormatFileTimeDate(fad.ftLastWriteTime) + L")";
+    }
+    DWORD dummy = 0;
+    DWORD sz = GetFileVersionInfoSizeW(openccExe.c_str(), &dummy);
+    if (sz > 0) {
+      std::vector<BYTE> buf(sz);
+      if (GetFileVersionInfoW(openccExe.c_str(), 0, sz, buf.data())) {
+        struct LangCodePage { WORD lang; WORD cp; };
+        LangCodePage* trans = nullptr;
+        UINT transLen = 0;
+        if (VerQueryValueW(buf.data(), L"\\VarFileInfo\\Translation",
+                           reinterpret_cast<LPVOID*>(&trans), &transLen) &&
+            transLen >= sizeof(LangCodePage)) {
+          wchar_t sub[128];
+          swprintf(sub, 128, L"\\StringFileInfo\\%04x%04x\\ProductVersion",
+                   trans[0].lang, trans[0].cp);
+          wchar_t* verStr = nullptr;
+          UINT verLen = 0;
+          if (VerQueryValueW(buf.data(), sub, reinterpret_cast<LPVOID*>(&verStr), &verLen) &&
+              verLen > 1 && verStr && verStr[0] != L'\0') {
+            return std::wstring(s.dictDatePrefix) + L"OpenCC " + verStr + dateSuffix;
+          }
+          swprintf(sub, 128, L"\\StringFileInfo\\%04x%04x\\FileVersion",
+                   trans[0].lang, trans[0].cp);
+          if (VerQueryValueW(buf.data(), sub, reinterpret_cast<LPVOID*>(&verStr), &verLen) &&
+              verLen > 1 && verStr && verStr[0] != L'\0') {
+            return std::wstring(s.dictDatePrefix) + L"OpenCC " + verStr + dateSuffix;
+          }
+        }
+        VS_FIXEDFILEINFO* ffi = nullptr;
+        UINT ffiLen = 0;
+        if (VerQueryValueW(buf.data(), L"\\", reinterpret_cast<LPVOID*>(&ffi), &ffiLen) &&
+            ffiLen >= sizeof(VS_FIXEDFILEINFO) &&
+            (ffi->dwFileVersionMS != 0 || ffi->dwFileVersionLS != 0)) {
+          wchar_t vbuf[64];
+          swprintf(vbuf, 64, L"OpenCC %u.%u.%u",
+                   HIWORD(ffi->dwFileVersionMS), LOWORD(ffi->dwFileVersionMS),
+                   HIWORD(ffi->dwFileVersionLS));
+          return std::wstring(s.dictDatePrefix) + vbuf + dateSuffix;
+        }
+      }
+    }
+    if (!dateSuffix.empty()) {
+      return std::wstring(s.dictDatePrefix) + L"OpenCC" + dateSuffix;
+    }
+  }
+
+  bool foundOcd2 = false;
+  FILETIME newest{};
+  for (const auto& dir : searchDirs) {
+    std::wstring pat = Utf8ToWide(dir + "\\*.ocd2");
+    WIN32_FIND_DATAW fd{};
+    HANDLE h = FindFirstFileW(pat.c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) continue;
+    do {
+      if (!foundOcd2 || CompareFileTime(&fd.ftLastWriteTime, &newest) > 0) {
+        newest = fd.ftLastWriteTime;
+        foundOcd2 = true;
+      }
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+    if (foundOcd2) break;
+  }
+  if (foundOcd2) return std::wstring(s.dictDatePrefix) + FormatFileTimeDate(newest);
+  return s.noOpenccFound;
+}
+
+const char* kLangCodes[] = {"s", "t", "tw", "hk", "jp", "seal"};
+constexpr int kNumLangs = 6;
+
+const TextEncoding kInEncValues[] = {
+    TextEncoding::Auto, TextEncoding::Utf8, TextEncoding::Utf16Le, TextEncoding::Utf16Be,
+    TextEncoding::Big5, TextEncoding::Gbk, TextEncoding::Gb18030,
+    TextEncoding::ShiftJis, TextEncoding::EucJp, TextEncoding::Iso2022Jp};
+constexpr int kNumInEncs = 10;
+
+const TextEncoding kOutEncValues[] = {
+    TextEncoding::Same, TextEncoding::Utf8, TextEncoding::Utf8, TextEncoding::Utf16Le,
+    TextEncoding::Utf16Be, TextEncoding::Big5, TextEncoding::Gbk, TextEncoding::Gb18030,
+    TextEncoding::ShiftJis};
+const bool kOutEncBom[] = {false, false, true, true, true, false, false, false, false};
+constexpr int kNumOutEncs = 9;
+
+void ScanConfigs() {
+  g_app->configs.clear();
+  g_app->hasShareDir = false;
+  g_app->hasJiebaDict = false;
+  g_app->hasLegacyJiebaUtf8 = false;
+
+  std::set<std::string> seenIds;
+  for (const auto& dir : g_app->searchDirs) {
+    DWORD attr = GetFileAttributesW(Utf8ToWide(dir).c_str());
+    if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY)) {
+      bool dirHasOcd2 = false;
+      {
+        WIN32_FIND_DATAW fdOcd{};
+        HANDLE hOcd = FindFirstFileW(Utf8ToWide(dir + "\\*.ocd2").c_str(), &fdOcd);
+        if (hOcd != INVALID_HANDLE_VALUE) {
+          dirHasOcd2 = true;
+          FindClose(hOcd);
+        }
+      }
+      if (IsRegularFileUtf8(dir + "\\jieba_dict\\jieba_merged.ocd2")) {
+        g_app->hasJiebaDict = true;
+      } else if (IsRegularFileUtf8(dir + "\\jieba_dict\\jieba.dict.utf8") &&
+                 IsRegularFileUtf8(dir + "\\jieba_dict\\hmm_model.utf8")) {
+        g_app->hasJiebaDict = true;
+        g_app->hasLegacyJiebaUtf8 = true;
+      }
+      if (dirHasOcd2) {
+        std::wstring pat = Utf8ToWide(dir + "\\*.json");
+        WIN32_FIND_DATAW fd{};
+        HANDLE h = FindFirstFileW(pat.c_str(), &fd);
+        if (h != INVALID_HANDLE_VALUE) {
+          g_app->hasShareDir = true;
+          do {
+            std::string fname = WideToUtf8(fd.cFileName);
+            if (fname.size() > 5 && fname.compare(fname.size() - 5, 5, ".json") == 0) {
+              std::string id = fname.substr(0, fname.size() - 5);
+              if (seenIds.insert(id).second) {
+                ConfigItem ci;
+                ci.id = id;
+                ci.fileOrBase = fname;
+                ci.display = Utf8ToWide(id);
+                ci.isVirtual = false;
+                g_app->configs.push_back(std::move(ci));
+              }
+            }
+          } while (FindNextFileW(h, &fd));
+          FindClose(h);
+        }
+      }
+    }
+  }
+
+  if (g_app->hasJiebaDict) {
+    const char* extraBase[] = {"t2s", "tw2s", "hk2s"};
+    for (const char* base : extraBase) {
+      std::string vid = std::string(base) + "_jieba";
+      if (seenIds.count(base) && !seenIds.count(vid)) {
+        seenIds.insert(vid);
+        ConfigItem ci;
+        ci.id = vid;
+        ci.fileOrBase = std::string(base) + ".json";
+        ci.display = L"* " + Utf8ToWide(vid);
+        ci.isVirtual = true;
+        g_app->configs.push_back(std::move(ci));
+      }
+    }
+  }
+
+  auto rankOf = [](const ConfigItem& c) -> int {
+    if (c.id == "tw2sp_jieba") return 0;
+    if (c.id == "s2twp_jieba") return 1;
+    if (c.id == "tw2s") return 2;
+    if (c.id == "s2tw") return 3;
+    if (c.id == "tw2sp") return 4;
+    if (c.id == "s2twp") return 5;
+    if (c.id == "t2s") return 6;
+    if (c.id == "s2t") return 7;
+    if (c.isVirtual) return 90;
+    return 50;
+  };
+  std::sort(g_app->configs.begin(), g_app->configs.end(), [&](const ConfigItem& a, const ConfigItem& b) {
+    int ra = rankOf(a), rb = rankOf(b);
+    if (ra != rb) return ra < rb;
+    return a.id < b.id;
+  });
+}
+
+int FindConfigIndex(const std::string& id) {
+  for (size_t i = 0; i < g_app->configs.size(); ++i) {
+    if (g_app->configs[i].id == id) return static_cast<int>(i);
+  }
+  return -1;
+}
+
+std::string CurrentConfigId() {
+  int idx = static_cast<int>(SendMessageW(g_app->hCbConfig, CB_GETCURSEL, 0, 0));
+  if (idx >= 0 && static_cast<size_t>(idx) < g_app->configs.size()) {
+    return g_app->configs[idx].id;
+  }
+  return "s2t";
+}
+
+bool IsVirtualModeId(const std::string& id) {
+  int idx = FindConfigIndex(id);
+  return (idx >= 0 && g_app->configs[idx].isVirtual);
+}
+
+void UpdateMruButtons() {
+  for (int i = 0; i < kMruCount; ++i) {
+    if (!g_app->hBtnMru[i]) continue;
+    if (static_cast<size_t>(i) < g_app->settings.mruModes.size()) {
+      const std::string& id = g_app->settings.mruModes[i];
+      bool exists = (FindConfigIndex(id) >= 0);
+      std::wstring label = (IsVirtualModeId(id) ? L"* " : L"") + Utf8ToWide(id);
+      SetWindowTextW(g_app->hBtnMru[i], label.c_str());
+      EnableWindow(g_app->hBtnMru[i], exists ? TRUE : FALSE);
+      ShowWindow(g_app->hBtnMru[i], SW_SHOW);
+    } else {
+      ShowWindow(g_app->hBtnMru[i], SW_HIDE);
+    }
+    InvalidateRect(g_app->hBtnMru[i], nullptr, TRUE);
+  }
+}
+
+void RecordMruMode(const std::string& cfgId) {
+  if (cfgId.empty()) return;
+  auto& mru = g_app->settings.mruModes;
+  if (!mru.empty() && mru[0] == cfgId) {
+    UpdateMruButtons();
+    return;
+  }
+  mru.erase(std::remove(mru.begin(), mru.end(), cfgId), mru.end());
+  mru.insert(mru.begin(), cfgId);
+  if (mru.size() > kMruCount) mru.resize(kMruCount);
+  SaveGuiSettings(g_app->settings);
+  UpdateMruButtons();
+}
+
+void LayoutControls(int w, int h);
+
+bool CurrentModeUsesJieba() {
+  if (!g_app || !g_app->hasJiebaDict) return false;
+  if (g_app->settings.segOverride == SegOverride::ForceJieba) return true;
+  if (g_app->settings.segOverride == SegOverride::ForceMmseg) return false;
+  std::string id = CurrentConfigId();
+  return (id.find("_jieba") != std::string::npos);
+}
+
+void UpdateSegViewAvailability() {
+  if (!g_app || !g_app->hChkSegView) return;
+  bool canSeg = CurrentModeUsesJieba();
+  EnableWindow(g_app->hChkSegView, canSeg ? TRUE : FALSE);
+  if (!canSeg) {
+    bool wasChecked = (SendMessageW(g_app->hChkSegView, BM_GETCHECK, 0, 0) == BST_CHECKED);
+    if (wasChecked) {
+      SendMessageW(g_app->hChkSegView, BM_SETCHECK, BST_UNCHECKED, 0);
+    }
+    if (g_app->hEditSegView && IsWindowVisible(g_app->hEditSegView)) {
+      ShowWindow(g_app->hEditSegView, SW_HIDE);
+      if (g_app->hwnd) {
+        RECT rc{};
+        GetClientRect(g_app->hwnd, &rc);
+        LayoutControls(rc.right, rc.bottom);
+        RedrawWindow(g_app->hwnd, nullptr, nullptr,
+                     RDW_ERASE | RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+      }
+    }
+  }
+}
+
+void UpdateSealHint() {
+  std::string id = CurrentConfigId();
+  bool isSeal = (id.find("seal") != std::string::npos);
+  ShowWindow(g_app->hLblSealHint, isSeal ? SW_SHOW : SW_HIDE);
+}
+
+bool HasConfigForPair(const std::string& src, const std::string& dst) {
+  if (src == dst) return false;
+  for (const auto& c : g_app->configs) {
+    std::string core = c.id;
+    if (core.size() > 6 && core.compare(core.size() - 6, 6, "_jieba") == 0) core.resize(core.size() - 6);
+    size_t p2 = core.find('2');
+    if (p2 == std::string::npos) continue;
+    std::string cs = core.substr(0, p2);
+    std::string cd = core.substr(p2 + 1);
+    if (cd.size() > 1 && cd.back() == 'p' && cd != "jp") cd.pop_back();
+    if (cs == src && cd == dst) return true;
+  }
+  return false;
+}
+
+void PopulateSourceCombo(int preferLangIdx) {
+  const auto& s = SStr();
+  g_app->srcLangIndices.clear();
+  SendMessageW(g_app->hCbSrc, CB_RESETCONTENT, 0, 0);
+  int selPos = 0;
+  for (int i = 0; i < kNumLangs; ++i) {
+    bool any = false;
+    for (int j = 0; j < kNumLangs; ++j) {
+      if (HasConfigForPair(kLangCodes[i], kLangCodes[j])) { any = true; break; }
+    }
+    if (any || g_app->configs.empty()) {
+      if (i == preferLangIdx) selPos = static_cast<int>(g_app->srcLangIndices.size());
+      g_app->srcLangIndices.push_back(i);
+      SendMessageW(g_app->hCbSrc, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(s.langNames[i]));
+    }
+  }
+  if (!g_app->srcLangIndices.empty()) {
+    SendMessageW(g_app->hCbSrc, CB_SETCURSEL, selPos, 0);
+  }
+}
+
+void PopulateTargetCombo(int srcLangIdx, int preferDstIdx) {
+  const auto& s = SStr();
+  g_app->dstLangIndices.clear();
+  SendMessageW(g_app->hCbDst, CB_RESETCONTENT, 0, 0);
+  int selPos = 0;
+  if (srcLangIdx >= 0 && srcLangIdx < kNumLangs) {
+    for (int j = 0; j < kNumLangs; ++j) {
+      if (HasConfigForPair(kLangCodes[srcLangIdx], kLangCodes[j])) {
+        if (j == preferDstIdx) selPos = static_cast<int>(g_app->dstLangIndices.size());
+        g_app->dstLangIndices.push_back(j);
+        SendMessageW(g_app->hCbDst, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(s.langNames[j]));
+      }
+    }
+  }
+  if (!g_app->dstLangIndices.empty()) {
+    SendMessageW(g_app->hCbDst, CB_SETCURSEL, selPos, 0);
+  }
+}
+
+int CurrentSrcLangIdx() {
+  int pos = static_cast<int>(SendMessageW(g_app->hCbSrc, CB_GETCURSEL, 0, 0));
+  if (pos >= 0 && static_cast<size_t>(pos) < g_app->srcLangIndices.size()) {
+    return g_app->srcLangIndices[pos];
+  }
+  return 0;
+}
+
+int CurrentDstLangIdx() {
+  int pos = static_cast<int>(SendMessageW(g_app->hCbDst, CB_GETCURSEL, 0, 0));
+  if (pos >= 0 && static_cast<size_t>(pos) < g_app->dstLangIndices.size()) {
+    return g_app->dstLangIndices[pos];
+  }
+  return 0;
+}
+
+void SelectConfigFromSelectors() {
+  if (g_app->syncingMode) return;
+  g_app->syncingMode = true;
+
+  int si = CurrentSrcLangIdx();
+  int oldDi = CurrentDstLangIdx();
+  PopulateTargetCombo(si, oldDi);
+  int di = CurrentDstLangIdx();
+  bool phrases = (SendMessageW(g_app->hChkPhrases, BM_GETCHECK, 0, 0) == BST_CHECKED);
+  bool jieba = (SendMessageW(g_app->hChkJieba, BM_GETCHECK, 0, 0) == BST_CHECKED) && g_app->hasJiebaDict;
+
+  std::string s = kLangCodes[std::clamp(si, 0, kNumLangs - 1)];
+  std::string d = kLangCodes[std::clamp(di, 0, kNumLangs - 1)];
+  std::vector<std::string> candidates;
+  std::string pStr = phrases ? "p" : "";
+  std::string jStr = jieba ? "_jieba" : "";
+
+  candidates.push_back(s + "2" + d + pStr + jStr);
+  if (phrases) candidates.push_back(s + "2" + d + jStr);
+  if (jieba) candidates.push_back(s + "2" + d + pStr);
+  candidates.push_back(s + "2" + d);
+
+  int hit = -1;
+  for (const auto& cand : candidates) {
+    hit = FindConfigIndex(cand);
+    if (hit >= 0) break;
+  }
+  if (hit >= 0) SendMessageW(g_app->hCbConfig, CB_SETCURSEL, hit, 0);
+  UpdateSealHint();
+  UpdateSegViewAvailability();
+  UpdateMruButtons();
+  g_app->syncingMode = false;
+}
+
+void SyncSelectorsFromConfig() {
+  if (g_app->syncingMode) return;
+  g_app->syncingMode = true;
+
+  std::string id = CurrentConfigId();
+  bool hasJieba = false;
+  std::string core = id;
+  if (core.size() > 6 && core.compare(core.size() - 6, 6, "_jieba") == 0) {
+    hasJieba = true;
+    core.resize(core.size() - 6);
+  }
+  size_t pos2 = core.find('2');
+  if (pos2 != std::string::npos) {
+    std::string src = core.substr(0, pos2);
+    std::string dst = core.substr(pos2 + 1);
+    bool hasP = false;
+    if (dst.size() > 1 && dst.back() == 'p' && dst != "jp") {
+      hasP = true;
+      dst.pop_back();
+    }
+    int si = 0, di = 0;
+    for (int i = 0; i < kNumLangs; ++i) {
+      if (src == kLangCodes[i]) si = i;
+      if (dst == kLangCodes[i]) di = i;
+    }
+    PopulateSourceCombo(si);
+    PopulateTargetCombo(si, di);
+    SendMessageW(g_app->hChkPhrases, BM_SETCHECK, hasP ? BST_CHECKED : BST_UNCHECKED, 0);
+    SendMessageW(g_app->hChkJieba, BM_SETCHECK, hasJieba ? BST_CHECKED : BST_UNCHECKED, 0);
+  }
+  UpdateSealHint();
+  UpdateSegViewAvailability();
+  UpdateMruButtons();
+  g_app->syncingMode = false;
+}
+
+std::string MakeUniqueOutPath(const std::string& inPath, const std::string& cfgId) {
+  size_t slash = inPath.find_last_of("\\/");
+  size_t fileStart = (slash == std::string::npos) ? 0 : (slash + 1);
+  std::string dir = inPath.substr(0, fileStart);
+  std::string file = inPath.substr(fileStart);
+  size_t dot = file.find_last_of('.');
+  std::string stem = (dot == std::string::npos || dot == 0) ? file : file.substr(0, dot);
+  std::string ext = (dot == std::string::npos || dot == 0) ? "" : file.substr(dot);
+  std::string base = dir + stem + "_" + cfgId;
+  std::string candidate = base + ext;
+  int n = 1;
+  while (IsRegularFileUtf8(candidate)) {
+    candidate = base + "_" + std::to_string(n++) + ext;
+  }
+  return candidate;
+}
+
+std::string ReadRichEditUtf8(HWND hEdit) {
+  int len = GetWindowTextLengthW(hEdit);
+  if (len <= 0) return "";
+  std::wstring w(static_cast<size_t>(len) + 1, L'\0');
+  GETTEXTEX gt{};
+  gt.cb = static_cast<DWORD>(w.size() * sizeof(wchar_t));
+  gt.flags = GT_DEFAULT;
+  gt.codepage = 1200;
+  LRESULT got = SendMessageW(hEdit, EM_GETTEXTEX, reinterpret_cast<WPARAM>(&gt),
+                             reinterpret_cast<LPARAM>(w.data()));
+  if (got <= 0) return "";
+  w.resize(static_cast<size_t>(got));
+  return WideToUtf8(w);
+}
+
+void SetRichEditPlainText(HWND hEdit, const std::wstring& text) {
+  if (!hEdit) return;
+  if (!IsWindowVisible(hEdit)) {
+    SETTEXTEX st{};
+    st.flags = ST_DEFAULT;
+    st.codepage = 1200;
+    SendMessageW(hEdit, EM_SETTEXTEX, reinterpret_cast<WPARAM>(&st),
+                 reinterpret_cast<LPARAM>(text.c_str()));
+    return;
+  }
+  const auto& th = CurTheme();
+  SendMessageW(hEdit, WM_SETREDRAW, FALSE, 0);
+  SETTEXTEX st{};
+  st.flags = ST_DEFAULT;
+  st.codepage = 1200;
+  SendMessageW(hEdit, EM_SETTEXTEX, reinterpret_cast<WPARAM>(&st),
+               reinterpret_cast<LPARAM>(text.c_str()));
+  CHARFORMAT2W cf{};
+  cf.cbSize = sizeof(cf);
+  cf.dwMask = CFM_COLOR | CFM_BACKCOLOR | CFM_BOLD;
+  cf.crTextColor = th.text;
+  cf.crBackColor = th.panel;
+  cf.dwEffects = 0;
+  SendMessageW(hEdit, EM_SETCHARFORMAT, SCF_ALL, reinterpret_cast<LPARAM>(&cf));
+  SendMessageW(hEdit, WM_SETREDRAW, TRUE, 0);
+  InvalidateRect(hEdit, nullptr, TRUE);
+}
+
+void ApplyCharRangeColor(HWND hEdit, LONG s, LONG e, COLORREF fg, COLORREF bg, bool bold) {
+  CHARRANGE cr{s, e};
+  SendMessageW(hEdit, EM_EXSETSEL, 0, reinterpret_cast<LPARAM>(&cr));
+  CHARFORMAT2W cf{};
+  cf.cbSize = sizeof(cf);
+  cf.dwMask = CFM_COLOR | CFM_BACKCOLOR | CFM_BOLD;
+  cf.crTextColor = fg;
+  cf.crBackColor = bg;
+  cf.dwEffects = bold ? CFE_BOLD : 0;
+  SendMessageW(hEdit, EM_SETCHARFORMAT, SCF_SELECTION, reinterpret_cast<LPARAM>(&cf));
+}
+
+void ClearRichEditFormatting(HWND hEdit) {
+  const auto& th = CurTheme();
+  SendMessageW(hEdit, WM_SETREDRAW, FALSE, 0);
+  CHARFORMAT2W cf{};
+  cf.cbSize = sizeof(cf);
+  cf.dwMask = CFM_COLOR | CFM_BACKCOLOR | CFM_BOLD;
+  cf.crTextColor = th.text;
+  cf.crBackColor = th.panel;
+  cf.dwEffects = 0;
+  SendMessageW(hEdit, EM_SETCHARFORMAT, SCF_ALL, reinterpret_cast<LPARAM>(&cf));
+  SendMessageW(hEdit, WM_SETREDRAW, TRUE, 0);
+  InvalidateRect(hEdit, nullptr, TRUE);
+}
+
+void HighlightDiff(HWND hIn, HWND hOut, const std::wstring& a, const std::wstring& b) {
+  if (a.size() > kDiffMaxChars || b.size() > kDiffMaxChars) return;
+  const auto& th = CurTheme();
+
+  SendMessageW(hIn, WM_SETREDRAW, FALSE, 0);
+  SendMessageW(hOut, WM_SETREDRAW, FALSE, 0);
+
+  CHARFORMAT2W base{};
+  base.cbSize = sizeof(base);
+  base.dwMask = CFM_COLOR | CFM_BACKCOLOR | CFM_BOLD;
+  base.crTextColor = th.text;
+  base.crBackColor = th.panel;
+  base.dwEffects = 0;
+  SendMessageW(hIn, EM_SETCHARFORMAT, SCF_ALL, reinterpret_cast<LPARAM>(&base));
+  SendMessageW(hOut, EM_SETCHARFORMAT, SCF_ALL, reinterpret_cast<LPARAM>(&base));
+
+  CHARRANGE savedIn{};
+  SendMessageW(hIn, EM_EXGETSEL, 0, reinterpret_cast<LPARAM>(&savedIn));
+
+  size_t ia = 0, ib = 0;
+  while (ia < a.size() || ib < b.size()) {
+    size_t ea = ia, eb = ib;
+    while (ea < a.size() && a[ea] != L'\n' && a[ea] != L'\r') ++ea;
+    while (eb < b.size() && b[eb] != L'\n' && b[eb] != L'\r') ++eb;
+
+    size_t la = ea - ia, lb = eb - ib;
+    if (la == lb && wmemcmp(a.data() + ia, b.data() + ib, la) == 0) {
+      // identical
+    } else if (la == lb) {
+      size_t k = 0;
+      while (k < la) {
+        if (a[ia + k] == b[ib + k]) { ++k; continue; }
+        size_t s = k;
+        while (k < la && a[ia + k] != b[ib + k]) ++k;
+        ApplyCharRangeColor(hIn, static_cast<LONG>(ia + s), static_cast<LONG>(ia + k),
+                            th.diffDelFg, th.diffDelBg, true);
+        ApplyCharRangeColor(hOut, static_cast<LONG>(ib + s), static_cast<LONG>(ib + k),
+                            th.diffInsFg, th.diffInsBg, true);
+      }
+    } else {
+      size_t pre = 0;
+      while (pre < la && pre < lb && a[ia + pre] == b[ib + pre]) ++pre;
+      size_t suf = 0;
+      while (suf < (la - pre) && suf < (lb - pre) &&
+             a[ea - 1 - suf] == b[eb - 1 - suf]) {
+        ++suf;
+      }
+      if (pre < la - suf) {
+        ApplyCharRangeColor(hIn, static_cast<LONG>(ia + pre), static_cast<LONG>(ea - suf),
+                            th.diffDelFg, th.diffDelBg, true);
+      }
+      if (pre < lb - suf) {
+        ApplyCharRangeColor(hOut, static_cast<LONG>(ib + pre), static_cast<LONG>(eb - suf),
+                            th.diffInsFg, th.diffInsBg, true);
+      }
+    }
+
+    ia = ea; ib = eb;
+    if (ia < a.size() && a[ia] == L'\r') ++ia;
+    if (ia < a.size() && a[ia] == L'\n') ++ia;
+    if (ib < b.size() && b[ib] == L'\r') ++ib;
+    if (ib < b.size() && b[ib] == L'\n') ++ib;
+  }
+
+  SendMessageW(hIn, EM_EXSETSEL, 0, reinterpret_cast<LPARAM>(&savedIn));
+  CHARRANGE zero{0, 0};
+  SendMessageW(hOut, EM_EXSETSEL, 0, reinterpret_cast<LPARAM>(&zero));
+  SendMessageW(hIn, WM_SETREDRAW, TRUE, 0);
+  SendMessageW(hOut, WM_SETREDRAW, TRUE, 0);
+  InvalidateRect(hIn, nullptr, TRUE);
+  InvalidateRect(hOut, nullptr, TRUE);
+}
+
+ConfigOptions BuildConfigOptionsFromSettings(const GuiSettings& st) {
+  ConfigOptions opts;
+  opts.includeTofuRiskDictionaries = st.includeTofu;
+  opts.normOverride = st.normOverride;
+  opts.segOverride = st.segOverride;
+  return opts;
+}
+
+std::string EngineCacheKey(const std::string& cfgId, const GuiSettings& st) {
+  return cfgId + "|" + (st.includeTofu ? "1" : "0") + "|" +
+         std::to_string(static_cast<int>(st.normOverride)) + "|" +
+         std::to_string(static_cast<int>(st.segOverride));
+}
+
+ConverterEngine* EnsureTextEngine(const std::string& cfgId) {
+  std::string key = EngineCacheKey(cfgId, g_app->settings);
+  if (g_app->textEngine && g_app->textEngineKey == key) return g_app->textEngine.get();
+  g_app->textEngine.reset();
+  g_app->textEngineError.clear();
+  try {
+    ConfigOptions opts = BuildConfigOptionsFromSettings(g_app->settings);
+    std::string cfgPath = ConverterEngine::ResolveConfigWithVirtualFallback(
+        cfgId, g_app->searchDirs, opts, nullptr);
+    g_app->textEngine = ConverterEngine::LoadFromFile(cfgPath, g_app->searchDirs, opts);
+    g_app->textEngineKey = key;
+    return g_app->textEngine.get();
+  } catch (const std::exception& e) {
+    g_app->textEngineError = e.what();
+    return nullptr;
+  }
+}
+
+LONG Utf8BytesToRichEditLen(std::string_view utf8, size_t byteStart, size_t byteLen) {
+  LONG count = 0;
+  size_t i = byteStart;
+  size_t end = std::min(utf8.size(), byteStart + byteLen);
+  while (i < end) {
+    if (utf8[i] == '\r' && i + 1 < end && utf8[i + 1] == '\n') {
+      ++count;
+      i += 2;
+      continue;
+    }
+    size_t cl = NextCharLength(utf8.data() + i, end - i);
+    if (cl == 0 || i + cl > end) break;
+    uint32_t cp = DecodeCodePoint(utf8.data() + i, cl);
+    count += (cp > 0xFFFF) ? 2 : 1;
+    i += cl;
+  }
+  return count;
+}
+
+void StyleCandidateSpan(HWND hEdit, LONG charStart, LONG charLen) {
+  CHARRANGE cr{charStart, charStart + charLen};
+  SendMessageW(hEdit, EM_EXSETSEL, 0, reinterpret_cast<LPARAM>(&cr));
+  CHARFORMAT2W cf{};
+  cf.cbSize = sizeof(cf);
+  cf.dwMask = CFM_UNDERLINE | CFM_COLOR | CFM_BACKCOLOR;
+  cf.dwEffects = CFE_UNDERLINE;
+  cf.crTextColor = RGB(0x1E, 0x4E, 0x8C);
+  cf.crBackColor = RGB(0xFF, 0xF3, 0xCD);
+  SendMessageW(hEdit, EM_SETCHARFORMAT, SCF_SELECTION, reinterpret_cast<LPARAM>(&cf));
+}
+
+int HitTestCandidateSpan(HWND hWnd, POINT clientPt) {
+  if (!g_app || g_app->outCandidates.empty()) return -1;
+  POINTL ptl{clientPt.x, clientPt.y};
+  LRESULT chIdx = SendMessageW(hWnd, EM_CHARFROMPOS, 0, reinterpret_cast<LPARAM>(&ptl));
+  if (chIdx < 0) return -1;
+  LONG pos = static_cast<LONG>(chIdx);
+  for (size_t i = 0; i < g_app->outCandidates.size(); ++i) {
+    const auto& sp = g_app->outCandidates[i];
+    if (pos >= sp.charStart && pos < sp.charStart + sp.charLen) {
+      return static_cast<int>(i);
+    }
+  }
+  return -1;
+}
+
+LRESULT CALLBACK RichEditOutSubclassProc(HWND hWnd, UINT msg, WPARAM wp, LPARAM lp,
+                                         UINT_PTR /*uIdSubclass*/, DWORD_PTR /*dwRefData*/) {
+  if (msg == WM_SETCURSOR && g_app && !g_app->outCandidates.empty()) {
+    POINT pt{};
+    if (GetCursorPos(&pt) && ScreenToClient(hWnd, &pt)) {
+      if (HitTestCandidateSpan(hWnd, pt) >= 0) {
+        SetCursor(LoadCursorW(nullptr, MAKEINTRESOURCEW(32649)));  // IDC_HAND
+        return TRUE;
+      }
+    }
+  }
+  if (msg == WM_LBUTTONUP && g_app && !g_app->outCandidates.empty()) {
+    LRESULT r = DefSubclassProc(hWnd, msg, wp, lp);
+    CHARRANGE sel{};
+    SendMessageW(hWnd, EM_EXGETSEL, 0, reinterpret_cast<LPARAM>(&sel));
+    if (sel.cpMin == sel.cpMax) {
+      POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+      int hit = HitTestCandidateSpan(hWnd, pt);
+      if (hit >= 0) {
+        auto& sp = g_app->outCandidates[hit];
+        HMENU hMenu = CreatePopupMenu();
+        if (hMenu) {
+          for (size_t k = 0; k < sp.candidates.size(); ++k) {
+            UINT flags = MF_STRING | ((k == sp.selectedIdx) ? MF_CHECKED : 0);
+            AppendMenuW(hMenu, flags, static_cast<UINT_PTR>(k + 1), sp.candidates[k].c_str());
+          }
+          POINT spt = pt;
+          ClientToScreen(hWnd, &spt);
+          UINT cmd = static_cast<UINT>(
+              TrackPopupMenu(hMenu, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN,
+                             spt.x, spt.y, 0, hWnd, nullptr));
+          DestroyMenu(hMenu);
+          if (cmd >= 1 && cmd <= sp.candidates.size()) {
+            size_t chosen = cmd - 1;
+            const std::wstring& newText = sp.candidates[chosen];
+            LONG oldLen = sp.charLen;
+            LONG newLen = static_cast<LONG>(newText.size());
+            SendMessageW(hWnd, WM_SETREDRAW, FALSE, 0);
+            SendMessageW(hWnd, EM_SETREADONLY, FALSE, 0);
+            CHARRANGE rep{sp.charStart, sp.charStart + oldLen};
+            SendMessageW(hWnd, EM_EXSETSEL, 0, reinterpret_cast<LPARAM>(&rep));
+            SendMessageW(hWnd, EM_REPLACESEL, TRUE, reinterpret_cast<LPARAM>(newText.c_str()));
+            StyleCandidateSpan(hWnd, sp.charStart, newLen);
+            CHARRANGE endCr{sp.charStart + newLen, sp.charStart + newLen};
+            SendMessageW(hWnd, EM_EXSETSEL, 0, reinterpret_cast<LPARAM>(&endCr));
+            SendMessageW(hWnd, EM_SETREADONLY, TRUE, 0);
+            SendMessageW(hWnd, WM_SETREDRAW, TRUE, 0);
+            InvalidateRect(hWnd, nullptr, TRUE);
+            sp.selectedIdx = chosen;
+            sp.charLen = newLen;
+            LONG delta = newLen - oldLen;
+            if (delta != 0) {
+              for (size_t j = static_cast<size_t>(hit) + 1; j < g_app->outCandidates.size(); ++j) {
+                g_app->outCandidates[j].charStart += delta;
+              }
+            }
+          }
+        }
+      }
+    }
+    return r;
+  }
+  return DefSubclassProc(hWnd, msg, wp, lp);
+}
+
+void RunTextConvert(bool force) {
+  const auto& s = SStr();
+  if (!g_app->hasShareDir) {
+    SetWindowTextW(g_app->hLblTextStatus, s.noShareWarn);
+    return;
+  }
+  std::string inUtf8 = ReadRichEditUtf8(g_app->hEditInText);
+  if (!force && inUtf8.size() > kLiveConvertMaxChars) {
+    SetWindowTextW(g_app->hLblTextStatus, s.textTooLarge);
+    return;
+  }
+
+  std::string cfgId = CurrentConfigId();
+  auto t0 = std::chrono::steady_clock::now();
+  ConverterEngine* eng = EnsureTextEngine(cfgId);
+  if (!eng) {
+    SetWindowTextW(g_app->hLblTextStatus, (std::wstring(s.loadFailed) + Utf8ToWide(g_app->textEngineError)).c_str());
+    return;
+  }
+
+  WorkerScratch scratch;
+  bool showCand = g_app->hChkCandidates &&
+                  (SendMessageW(g_app->hChkCandidates, BM_GETCHECK, 0, 0) == BST_CHECKED);
+  bool analyzeCand = showCand && !inUtf8.empty() && inUtf8.size() <= kSegViewMaxBytes;
+  std::string outUtf8;
+  AmbiguityResult ambRes;
+  if (analyzeCand) {
+    ambRes = eng->ConvertWithAmbiguities(inUtf8, scratch, true);
+    outUtf8 = std::move(ambRes.output);
+  } else {
+    eng->Convert(inUtf8, outUtf8, scratch);
+  }
+  auto t1 = std::chrono::steady_clock::now();
+  double ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+
+  g_app->outCandidates.clear();
+  g_app->updatingTextOut = true;
+  std::wstring wIn = Utf8ToWide(inUtf8);
+  std::wstring wOut = Utf8ToWide(outUtf8);
+  SetRichEditPlainText(g_app->hEditOutText, wOut);
+
+  bool showDiff = (SendMessageW(g_app->hChkDiff, BM_GETCHECK, 0, 0) == BST_CHECKED);
+  if (showDiff && !wIn.empty()) {
+    HighlightDiff(g_app->hEditInText, g_app->hEditOutText, wIn, wOut);
+  } else {
+    ClearRichEditFormatting(g_app->hEditInText);
+  }
+
+  if (analyzeCand && !ambRes.ambiguities.empty()) {
+    std::string_view outView(outUtf8);
+    LONG prevChar = 0;
+    size_t prevByte = 0;
+    SendMessageW(g_app->hEditOutText, WM_SETREDRAW, FALSE, 0);
+    for (const auto& sp : ambRes.ambiguities) {
+      if (sp.candidates.size() <= 1 || sp.outputLength == 0) continue;
+      if (sp.outputOffset < prevByte) continue;
+      LONG chStart = prevChar + Utf8BytesToRichEditLen(outView, prevByte, sp.outputOffset - prevByte);
+      LONG chLen = Utf8BytesToRichEditLen(outView, sp.outputOffset, sp.outputLength);
+      prevByte = sp.outputOffset + sp.outputLength;
+      prevChar = chStart + chLen;
+      if (chLen <= 0) continue;
+      GuiCandidateSpan gs;
+      gs.charStart = chStart;
+      gs.charLen = chLen;
+      gs.selectedIdx = 0;
+      gs.candidates.reserve(sp.candidates.size());
+      for (const auto& c : sp.candidates) gs.candidates.push_back(Utf8ToWide(c));
+      StyleCandidateSpan(g_app->hEditOutText, chStart, chLen);
+      g_app->outCandidates.push_back(std::move(gs));
+    }
+    CHARRANGE zero{0, 0};
+    SendMessageW(g_app->hEditOutText, EM_EXSETSEL, 0, reinterpret_cast<LPARAM>(&zero));
+    SendMessageW(g_app->hEditOutText, WM_SETREDRAW, TRUE, 0);
+    InvalidateRect(g_app->hEditOutText, nullptr, TRUE);
+  }
+
+  bool showSeg = (SendMessageW(g_app->hChkSegView, BM_GETCHECK, 0, 0) == BST_CHECKED);
+  if (showSeg) {
+    if (inUtf8.size() > kSegViewMaxBytes) {
+      const wchar_t* msg = (g_app->settings.uiLang == UiLang::En)
+                               ? L"(Text exceeds 200 KB; segmentation view skipped.)"
+                               : (g_app->settings.uiLang == UiLang::ZhCn
+                                      ? L"（文字超过 200 KB，已略过分词查看。）"
+                                      : L"（文字超過 200 KB，已略過分詞檢視。）");
+      SetRichEditPlainText(g_app->hEditSegView, msg);
+    } else {
+      std::string segJoined;
+      std::vector<std::string> tokens;
+      const char* p = inUtf8.data();
+      const char* end = p + inUtf8.size();
+      while (p < end) {
+        const char* nl = static_cast<const char*>(std::memchr(p, '\n', static_cast<size_t>(end - p)));
+        std::string_view line = nl ? std::string_view(p, static_cast<size_t>(nl - p))
+                                   : std::string_view(p, static_cast<size_t>(end - p));
+        if (!line.empty()) {
+          std::string_view cleanLine = line;
+          if (cleanLine.back() == '\r') cleanLine.remove_suffix(1);
+          eng->Segment(cleanLine, tokens, scratch);
+          for (size_t i = 0; i < tokens.size(); ++i) {
+            if (i > 0) segJoined.push_back('/');
+            segJoined.append(tokens[i]);
+          }
+        }
+        if (!nl) break;
+        segJoined.push_back('\n');
+        p = nl + 1;
+      }
+      SetRichEditPlainText(g_app->hEditSegView, Utf8ToWide(segJoined));
+    }
+  }
+  g_app->updatingTextOut = false;
+
+  if (!inUtf8.empty()) RecordMruMode(cfgId);
+
+  double convSec = ms / 1000.0;
+  double totalSec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+  wchar_t status[192];
+  if (showCand && inUtf8.size() > kSegViewMaxBytes) {
+    if (g_app->settings.uiLang == UiLang::En) {
+      swprintf(status, 192, L"Mode: %S | %.2f s (Candidates >200 KB skipped)", cfgId.c_str(), totalSec);
+    } else if (g_app->settings.uiLang == UiLang::ZhCn) {
+      swprintf(status, 192, L"模式：%S ｜ %.2f 秒（超过 200 KB 略过候选字）", cfgId.c_str(), totalSec);
+    } else {
+      swprintf(status, 192, L"模式：%S ｜ %.2f 秒（超過 200 KB 略過候選字）", cfgId.c_str(), totalSec);
+    }
+  } else if (showCand) {
+    if (g_app->settings.uiLang == UiLang::En) {
+      swprintf(status, 192, L"%S | %.2f s | %zu candidate(s)", cfgId.c_str(), totalSec, g_app->outCandidates.size());
+    } else if (g_app->settings.uiLang == UiLang::ZhCn) {
+      swprintf(status, 192, L"%S ｜ %.2f 秒 ｜ %zu 处候选字", cfgId.c_str(), totalSec, g_app->outCandidates.size());
+    } else {
+      swprintf(status, 192, L"%S ｜ %.2f 秒 ｜ %zu 處候選字", cfgId.c_str(), totalSec, g_app->outCandidates.size());
+    }
+  } else if (g_app->settings.uiLang == UiLang::En) {
+    swprintf(status, 192, L"Mode: %S | %zu chars | %.2f s (Total %.2f s)", cfgId.c_str(), wIn.size(), convSec, totalSec);
+  } else if (g_app->settings.uiLang == UiLang::ZhCn) {
+    swprintf(status, 192, L"模式：%S ｜ 输入 %zu 字 ｜ 转换 %.2f 秒（含界面 %.2f 秒）", cfgId.c_str(), wIn.size(), convSec, totalSec);
+  } else {
+    swprintf(status, 192, L"模式：%S ｜ 輸入 %zu 字 ｜ 轉換 %.2f 秒（含介面 %.2f 秒）", cfgId.c_str(), wIn.size(), convSec, totalSec);
+  }
+  SetWindowTextW(g_app->hLblTextStatus, status);
+}
+
+void CopyTextToClipboard(const std::wstring& text) {
+  if (!OpenClipboard(g_app->hwnd)) return;
+  EmptyClipboard();
+  size_t bytes = (text.size() + 1) * sizeof(wchar_t);
+  HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, bytes);
+  if (hMem) {
+    void* ptr = GlobalLock(hMem);
+    if (ptr) {
+      std::memcpy(ptr, text.c_str(), bytes);
+      GlobalUnlock(hMem);
+      SetClipboardData(CF_UNICODETEXT, hMem);
+    } else {
+      GlobalFree(hMem);
+    }
+  }
+  CloseClipboard();
+}
+
+// Instant 0ms plain-text clipboard check (NO GlobalLock copy).
+// Rejects images/OLE (only allows CF_UNICODETEXT / CF_TEXT) and blocks > 4 MB text before RichEdit touches it.
+bool TryPastePlainTextChecked(HWND hEdit, HWND hOwner) {
+  if (!OpenClipboard(hOwner)) return false;
+  UINT fmt = 0;
+  SIZE_T bytes = 0;
+  if (IsClipboardFormatAvailable(CF_UNICODETEXT)) {
+    HANDLE hUni = GetClipboardData(CF_UNICODETEXT);
+    if (hUni) { fmt = CF_UNICODETEXT; bytes = GlobalSize(hUni); }
+  } else if (IsClipboardFormatAvailable(CF_TEXT)) {
+    HANDLE hAnsi = GetClipboardData(CF_TEXT);
+    if (hAnsi) { fmt = CF_TEXT; bytes = GlobalSize(hAnsi); }
+  }
+  CloseClipboard();
+  if (fmt == 0) return false;  // Clipboard has no plain text (e.g. image/screenshot only) -> silently ignore
+
+  if (bytes > kTextPasteMaxBytes) {  // > 4 MB
+    double mb = static_cast<double>(bytes) / (1024.0 * 1024.0);
+    wchar_t msg[320];
+    if (g_app->settings.uiLang == UiLang::En) {
+      swprintf(msg, 320,
+               L"Clipboard text is ~%.1f MB, exceeding the 4 MB limit.\r\n"
+               L"Please use the File Convert tab to convert as a file.", mb);
+    } else if (g_app->settings.uiLang == UiLang::ZhCn) {
+      swprintf(msg, 320,
+               L"剪贴板内容约 %.1f MB，超过文字转换上限（4 MB）。\r\n"
+               L"请改用“文件转换”标签，以文件方式进行转换。", mb);
+    } else {
+      swprintf(msg, 320,
+               L"剪貼簿內容約 %.1f MB，超過文字轉換上限（4 MB）。\r\n"
+               L"請改用「檔案轉換」分頁，以檔案方式進行轉換。", mb);
+    }
+    MessageBoxW(hOwner, msg, L"OpenCC Plus", MB_OK | MB_ICONINFORMATION);
+    return false;
+  }
+  SendMessageW(hEdit, EM_PASTESPECIAL, static_cast<WPARAM>(fmt), 0);
+  return true;
+}
+
+LRESULT CALLBACK RichEditInSubclassProc(HWND hWnd, UINT msg, WPARAM wp, LPARAM lp,
+                                        UINT_PTR /*uIdSubclass*/, DWORD_PTR /*dwRefData*/) {
+  if (msg == WM_PASTE) {
+    TryPastePlainTextChecked(hWnd, g_app ? g_app->hwnd : hWnd);
+    return 0;
+  }
+  if (msg == EM_PASTESPECIAL) {
+    if (wp == CF_UNICODETEXT || wp == CF_TEXT) {
+      return DefSubclassProc(hWnd, msg, wp, lp);
+    }
+    return 0;  // Block non-text OLE/bitmap paste
+  }
+  if (msg == WM_KEYDOWN) {
+    bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+    bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+    if ((ctrl && (wp == 'V' || wp == 'v')) || (shift && wp == VK_INSERT)) {
+      TryPastePlainTextChecked(hWnd, g_app ? g_app->hwnd : hWnd);
+      return 0;
+    }
+  }
+  return DefSubclassProc(hWnd, msg, wp, lp);
+}
+
+std::vector<int> GetSelectedFileIndices() {
+  std::vector<int> indices;
+  int count = static_cast<int>(SendMessageW(g_app->hListFiles, LB_GETSELCOUNT, 0, 0));
+  if (count <= 0) return indices;
+  indices.resize(static_cast<size_t>(count));
+  int got = static_cast<int>(SendMessageW(g_app->hListFiles, LB_GETSELITEMS, count,
+                                          reinterpret_cast<LPARAM>(indices.data())));
+  if (got < 0) got = 0;
+  indices.resize(static_cast<size_t>(got));
+  return indices;
+}
+
+std::string BaseNameUtf8(const std::string& path) {
+  size_t sl = path.find_last_of("\\/");
+  return (sl == std::string::npos) ? path : path.substr(sl + 1);
+}
+
+std::string DirNameUtf8(const std::string& path) {
+  size_t sl = path.find_last_of("\\/");
+  return (sl == std::string::npos) ? "" : path.substr(0, sl);
+}
+
+std::vector<std::string> GetActiveTargetFiles() {
+  if (!g_app->droppedBatchFiles.empty()) return g_app->droppedBatchFiles;
+  std::vector<std::string> files;
+  for (int idx : GetSelectedFileIndices()) {
+    if (idx >= 0 && static_cast<size_t>(idx) < g_app->filePaths.size()) {
+      files.push_back(g_app->filePaths[idx]);
+    }
+  }
+  return files;
+}
+
+std::wstring CompactDisplayPathW(const std::wstring& fullPath, HWND hEdit) {
+  if (!hEdit || fullPath.empty()) return fullPath;
+  RECT rc{};
+  GetClientRect(hEdit, &rc);
+  int maxPx = std::max(120, static_cast<int>(rc.right - rc.left) - S(16));
+  HDC hdc = GetDC(hEdit);
+  if (!hdc) return fullPath;
+  HGDIOBJ oldF = SelectObject(hdc, g_app->fontUi);
+
+  auto fits = [&](const std::wstring& s) -> bool {
+    SIZE sz{};
+    if (!GetTextExtentPoint32W(hdc, s.c_str(), static_cast<int>(s.size()), &sz)) return false;
+    return sz.cx <= maxPx;
+  };
+
+  std::wstring result = fullPath;
+  if (!fits(result)) {
+    // Split into path segments while preserving the parent folder + filename (e.g. ...\bin\file.txt)
+    size_t lastSlash = fullPath.find_last_of(L"\\/");
+    size_t parentSlash = (lastSlash != std::wstring::npos && lastSlash > 0)
+                             ? fullPath.find_last_of(L"\\/", lastSlash - 1)
+                             : std::wstring::npos;
+    if (parentSlash != std::wstring::npos) {
+      std::wstring tail = fullPath.substr(parentSlash);  // e.g. \bin\file.txt
+      wchar_t sep = fullPath[lastSlash];
+      std::wstring ell = std::wstring(1, sep) + L"...";
+      std::wstring head = fullPath.substr(0, parentSlash);
+      // Try shortening head from the right at directory boundaries until head + "\..." + tail fits
+      bool found = false;
+      while (!head.empty()) {
+        std::wstring cand = head + ell + tail;
+        if (fits(cand)) {
+          result = cand;
+          found = true;
+          break;
+        }
+        size_t cut = head.find_last_of(L"\\/");
+        if (cut == std::wstring::npos || cut <= 2) break;
+        head.resize(cut);
+      }
+      if (!found) {
+        std::wstring root = (fullPath.size() >= 2 && fullPath[1] == L':')
+                                ? fullPath.substr(0, 2)
+                                : L"";
+        std::wstring cand = root + ell + tail;
+        if (fits(cand)) {
+          result = cand;
+        } else {
+          wchar_t buf[1024] = {};
+          wcsncpy(buf, fullPath.c_str(), 1023);
+          PathCompactPathW(hdc, buf, maxPx);
+          result = buf;
+        }
+      }
+    } else {
+      wchar_t buf[1024] = {};
+      wcsncpy(buf, fullPath.c_str(), 1023);
+      PathCompactPathW(hdc, buf, maxPx);
+      result = buf;
+    }
+  }
+
+  SelectObject(hdc, oldF);
+  ReleaseDC(hEdit, hdc);
+  return result;
+}
+
+void UpdateTargetFilesEditBox() {
+  if (!g_app->hEditTargetFiles) return;
+  auto targets = GetActiveTargetFiles();
+  if (targets.empty()) {
+    SetWindowTextW(g_app->hEditTargetFiles, L"");
+  } else if (targets.size() == 1) {
+    SetWindowTextW(g_app->hEditTargetFiles,
+                   CompactDisplayPathW(Utf8ToWide(targets[0]), g_app->hEditTargetFiles).c_str());
+  } else {
+    std::string firstDir = DirNameUtf8(targets[0]);
+    bool sameDir = !firstDir.empty();
+    for (size_t i = 1; i < targets.size() && sameDir; ++i) {
+      if (!PathsMatch(DirNameUtf8(targets[i]), firstDir)) sameDir = false;
+    }
+    wchar_t buf[512];
+    if (sameDir) {
+      std::wstring wDir = CompactDisplayPathW(Utf8ToWide(firstDir), g_app->hEditTargetFiles);
+      if (g_app->settings.uiLang == UiLang::En) {
+        swprintf(buf, 512, L"%s (%zu files selected, batch)", wDir.c_str(), targets.size());
+      } else if (g_app->settings.uiLang == UiLang::ZhCn) {
+        swprintf(buf, 512, L"%s（已选择 %zu 个文件，批量转换）", wDir.c_str(), targets.size());
+      } else {
+        swprintf(buf, 512, L"%s（已選取 %zu 個檔案，批次轉換）", wDir.c_str(), targets.size());
+      }
+    } else {
+      if (g_app->settings.uiLang == UiLang::En) {
+        swprintf(buf, 512, L"%zu files selected (multiple folders, batch)", targets.size());
+      } else if (g_app->settings.uiLang == UiLang::ZhCn) {
+        swprintf(buf, 512, L"已选择 %zu 个文件（跨多个文件夹，批量转换）", targets.size());
+      } else {
+        swprintf(buf, 512, L"已選取 %zu 個檔案（跨多個資料夾，批次轉換）", targets.size());
+      }
+    }
+    SetWindowTextW(g_app->hEditTargetFiles, buf);
+  }
+}
+
+void PreviewSelectedFile() {
+  const auto& s = SStr();
+  std::string path;
+  if (!g_app->droppedBatchFiles.empty()) {
+    path = g_app->droppedBatchFiles[0];
+  } else {
+    int sel = static_cast<int>(SendMessageW(g_app->hListFiles, LB_GETCARETINDEX, 0, 0));
+    auto sels = GetSelectedFileIndices();
+    if (sels.empty()) {
+      SetWindowTextW(g_app->hLblPreview, s.previewTitle);
+      SetWindowTextW(g_app->hEditPreview, L"");
+      return;
+    }
+    if (std::find(sels.begin(), sels.end(), sel) == sels.end()) sel = sels[0];
+    if (sel < 0 || static_cast<size_t>(sel) >= g_app->filePaths.size()) {
+      SetWindowTextW(g_app->hLblPreview, s.previewTitle);
+      SetWindowTextW(g_app->hEditPreview, L"");
+      return;
+    }
+    path = g_app->filePaths[sel];
+  }
+
+  FILE* fp = OpenFileUtf8(path, "rb");
+  if (!fp) {
+    SetWindowTextW(g_app->hLblPreview, s.previewOpenErr);
+    SetWindowTextW(g_app->hEditPreview, L"");
+    return;
+  }
+  std::vector<uint8_t> sample(65536);
+  size_t got = std::fread(sample.data(), 1, sample.size(), fp);
+  std::fclose(fp);
+  sample.resize(got);
+
+  DetectedEncoding det = DetectEncoding(sample.data(), sample.size());
+  int inEncIdx = static_cast<int>(SendMessageW(g_app->hCbInEnc, CB_GETCURSEL, 0, 0));
+  TextEncoding eff = det.encoding;
+  size_t skipBom = det.bomBytes;
+  if (inEncIdx > 0 && inEncIdx < kNumInEncs) {
+    eff = kInEncValues[inEncIdx];
+    skipBom = (eff == det.encoding) ? det.bomBytes : 0;
+  }
+
+  std::string utf8;
+  try {
+    utf8 = DecodeToUtf8(sample.data() + skipBom, sample.size() - skipBom, eff);
+  } catch (...) {
+    utf8 = WideToUtf8(s.previewDecodeErr);
+  }
+
+  std::wstring w = Utf8ToWide(utf8);
+  std::wstring ten;
+  int lines = 0;
+  for (size_t i = 0; i < w.size() && lines < 18; ++i) {
+    if (w[i] == L'\r') continue;
+    if (w[i] == L'\n') {
+      ten.append(L"\r\n");
+      ++lines;
+    } else {
+      ten.push_back(w[i]);
+    }
+  }
+  std::wstring lbl = std::wstring(s.previewTitle) + L" · " + Utf8ToWide(EncodingName(eff));
+  if (det.hasBom && eff == det.encoding) lbl += L" (BOM)";
+  SetWindowTextW(g_app->hLblPreview, lbl.c_str());
+  SetWindowTextW(g_app->hEditPreview, ten.c_str());
+}
+
+void UpdateFileSelectionStatus() {
+  UpdateTargetFilesEditBox();
+  if (!g_app->hLblFileStatus || g_app->jobRunning.load()) return;
+  if (g_app->hLblFileList) {
+    SetWindowTextW(g_app->hLblFileList, SStr().fileListTitle);
+  }
+  if (!g_app->hasShareDir) {
+    SetWindowTextW(g_app->hLblFileStatus, SStr().noShareWarn);
+    return;
+  }
+  size_t total = g_app->filePaths.size();
+  auto targets = GetActiveTargetFiles();
+  wchar_t buf[320];
+  if (!g_app->droppedBatchFiles.empty()) {
+    if (targets.size() == 1) {
+      swprintf(buf, 320, L"%s", Utf8ToWide(BaseNameUtf8(targets[0])).c_str());
+    } else if (g_app->settings.uiLang == UiLang::En) {
+      swprintf(buf, 320, L"Batch target: %zu dropped/selected file(s).", targets.size());
+    } else if (g_app->settings.uiLang == UiLang::ZhCn) {
+      swprintf(buf, 320, L"批次目标：已加入 %zu 个文件（左侧保留文件夹清单）。", targets.size());
+    } else {
+      swprintf(buf, 320, L"批次目標：已加入 %zu 個檔案（左側保留資料夾清單）。", targets.size());
+    }
+    SetWindowTextW(g_app->hLblFileStatus, buf);
+    return;
+  }
+  if (total == 0) {
+    SetWindowTextW(g_app->hLblFileStatus, SStr().fileInitHint);
+    return;
+  }
+  if (g_app->settings.uiLang == UiLang::En) {
+    swprintf(buf, 320, L"Listed %zu file(s), %zu selected (Ctrl/Shift multi-select; adds _mode suffix).", total, targets.size());
+  } else if (g_app->settings.uiLang == UiLang::ZhCn) {
+    swprintf(buf, 320, L"共列出 %zu 个文件，已选 %zu 个（支持 Ctrl/Shift 多选，输出自动加后缀）。", total, targets.size());
+  } else {
+    swprintf(buf, 320, L"共列出 %zu 個檔案，已選 %zu 個（支援 Ctrl/Shift 多選，輸出自動加後綴）。", total, targets.size());
+  }
+  SetWindowTextW(g_app->hLblFileStatus, buf);
+}
+
+void AddFilePath(const std::string& path, bool selectAdded) {
+  if (!IsRegularFileUtf8(path)) return;
+  for (size_t i = 0; i < g_app->filePaths.size(); ++i) {
+    if (PathsMatch(g_app->filePaths[i], path)) {
+      if (selectAdded) SendMessageW(g_app->hListFiles, LB_SETSEL, TRUE, static_cast<LPARAM>(i));
+      return;
+    }
+  }
+  g_app->filePaths.push_back(path);
+  std::wstring base = Utf8ToWide(BaseNameUtf8(path));
+  int idx = static_cast<int>(SendMessageW(g_app->hListFiles, LB_ADDSTRING, 0,
+                                          reinterpret_cast<LPARAM>(base.c_str())));
+  if (selectAdded && idx >= 0) {
+    SendMessageW(g_app->hListFiles, LB_SETSEL, TRUE, idx);
+    SendMessageW(g_app->hListFiles, LB_SETCARETINDEX, idx, FALSE);
+  }
+}
+
+void ScanCurrentDirFiles() {
+  std::string dir = g_app->currentDir.empty() ? g_app->exeDir : g_app->currentDir;
+  if (dir.empty()) return;
+  g_app->currentDir = dir;
+  g_app->filePaths.clear();
+  SendMessageW(g_app->hListFiles, LB_RESETCONTENT, 0, 0);
+
+  auto exts = ParseExtList(g_app->settings.fileExts);
+  std::set<std::string> extSet(exts.begin(), exts.end());
+  std::vector<std::string> found;
+
+  std::wstring pat = Utf8ToWide(dir + "\\*");
+  WIN32_FIND_DATAW fd{};
+  HANDLE h = FindFirstFileW(pat.c_str(), &fd);
+  if (h != INVALID_HANDLE_VALUE) {
+    do {
+      if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+      std::string name = WideToUtf8(fd.cFileName);
+      size_t dot = name.find_last_of('.');
+      if (dot == std::string::npos) continue;
+      std::string ext = ToLowerAscii(name.substr(dot));
+      if (extSet.count(ext)) {
+        found.push_back(dir + "\\" + name);
+      }
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+  }
+  std::sort(found.begin(), found.end());
+  for (const auto& p : found) AddFilePath(p, false);
+  if (!g_app->filePaths.empty() && g_app->droppedBatchFiles.empty()) {
+    SendMessageW(g_app->hListFiles, LB_SETSEL, TRUE, 0);
+    SendMessageW(g_app->hListFiles, LB_SETCARETINDEX, 0, FALSE);
+  }
+  SendMessageW(g_app->hListFiles, LB_SETTOPINDEX, 0, 0);
+  PreviewSelectedFile();
+  UpdateFileSelectionStatus();
+}
+
+void StartFileConversionJob() {
+  const auto& s = SStr();
+  if (g_app->jobRunning.load()) return;
+  if (!g_app->hasShareDir) {
+    SetWindowTextW(g_app->hLblFileStatus, s.noShareWarn);
+    return;
+  }
+  std::vector<std::string> files = GetActiveTargetFiles();
+  if (files.empty()) {
+    SetWindowTextW(g_app->hLblFileStatus, s.selectFilesHint);
+    return;
+  }
+
+  std::string cfgId = CurrentConfigId();
+  RecordMruMode(cfgId);
+  GuiSettings st = g_app->settings;
+  auto searchDirs = g_app->searchDirs;
+  int inEncIdx = std::clamp<int>(static_cast<int>(SendMessageW(g_app->hCbInEnc, CB_GETCURSEL, 0, 0)), 0, kNumInEncs - 1);
+  int outEncIdx = std::clamp<int>(static_cast<int>(SendMessageW(g_app->hCbOutEnc, CB_GETCURSEL, 0, 0)), 0, kNumOutEncs - 1);
+  TextEncoding inEnc = kInEncValues[inEncIdx];
+  TextEncoding outEnc = kOutEncValues[outEncIdx];
+  bool outBomExplicit = kOutEncBom[outEncIdx];
+  HWND hwnd = g_app->hwnd;
+  size_t numThreads = ResolveThreadCount(st.threadMode);
+  UiLang lang = st.uiLang;
+
+  g_app->jobRunning.store(true);
+  g_app->cancelFlag.store(false);
+  EnableWindow(g_app->hBtnStartFile, FALSE);
+  EnableWindow(g_app->hBtnCancelFile, TRUE);
+  SendMessageW(g_app->hProgress, PBM_SETRANGE32, 0, 1000);
+  SendMessageW(g_app->hProgress, PBM_SETPOS, 0, 0);
+  SetWindowTextW(g_app->hLblFileStatus, s.loadingDict);
+
+  if (g_app->worker.joinable()) g_app->worker.join();
+  g_app->worker = std::thread([=]() {
+    FileJobResult res;
+    const char* stage = "LoadConfig";
+    try {
+      ConfigOptions opts = BuildConfigOptionsFromSettings(st);
+      std::string cfgPath = ConverterEngine::ResolveConfigWithVirtualFallback(cfgId, searchDirs, opts, nullptr);
+      auto engine = ConverterEngine::LoadFromFile(cfgPath, searchDirs, opts);
+
+      double totalFileSec = 0.0;
+      for (size_t i = 0; i < files.size(); ++i) {
+        if (g_app->cancelFlag.load()) { res.cancelled = true; break; }
+        auto tFileStart = std::chrono::steady_clock::now();
+        stage = "OutPath";
+        const std::string& inPath = files[i];
+        std::string outPath = MakeUniqueOutPath(inPath, cfgId);
+        auto writeFileLog = [&](uint64_t bytes, const char* status) {
+          double dt = std::chrono::duration<double>(std::chrono::steady_clock::now() - tFileStart).count();
+          totalFileSec += dt;
+          char secBuf[32];
+          std::snprintf(secBuf, sizeof(secBuf), "%.2f", dt);
+          AppendLogIfEnabled(cfgId + " | " + BaseNameUtf8(inPath) + " -> " + BaseNameUtf8(outPath) +
+                             " (" + std::to_string(bytes) + " bytes) | " + secBuf + " s | " + status);
+        };
+        size_t slash = outPath.find_last_of("\\/");
+        res.lastOutDir = Utf8ToWide(slash == std::string::npos ? "." : outPath.substr(0, slash));
+
+        stage = "Stat";
+        WIN32_FILE_ATTRIBUTE_DATA fad{};
+        uint64_t totalSize = 0;
+        if (GetFileAttributesExW(Utf8ToWide(inPath).c_str(), GetFileExInfoStandard, &fad)) {
+          totalSize = (static_cast<uint64_t>(fad.nFileSizeHigh) << 32) | fad.nFileSizeLow;
+        }
+
+        stage = "OpenFile";
+        FILE* fin = OpenFileUtf8(inPath, "rb");
+        if (!fin) {
+          ++res.failed;
+          writeFileLog(totalSize, "FAIL");
+          continue;
+        }
+        FILE* fout = OpenFileUtf8(outPath, "wb");
+        if (!fout) {
+          std::fclose(fin);
+          ++res.failed;
+          writeFileLog(totalSize, "FAIL");
+          continue;
+        }
+
+        stage = "DetectEnc";
+        uint8_t sample[65536];
+        size_t got = std::fread(sample, 1, sizeof(sample), fin);
+        std::fseek(fin, 0, SEEK_SET);
+        DetectedEncoding det{};
+        if (inEnc == TextEncoding::Auto) {
+          det = DetectEncoding(sample, got);
+        } else {
+          det.encoding = inEnc;
+          if (inEnc == TextEncoding::Utf8 && got >= 3 && sample[0] == 0xEF && sample[1] == 0xBB && sample[2] == 0xBF) {
+            det.hasBom = true; det.bomBytes = 3;
+          } else if (inEnc == TextEncoding::Utf16Le && got >= 2 && sample[0] == 0xFF && sample[1] == 0xFE) {
+            det.hasBom = true; det.bomBytes = 2;
+          } else if (inEnc == TextEncoding::Utf16Be && got >= 2 && sample[0] == 0xFE && sample[1] == 0xFF) {
+            det.hasBom = true; det.bomBytes = 2;
+          }
+        }
+        TextEncoding effOut = (outEnc == TextEncoding::Same) ? det.encoding : outEnc;
+        bool needInTrans = (det.encoding != TextEncoding::Utf8);
+        bool needOutTrans = (effOut != TextEncoding::Utf8);
+        bool writeBom = (outEnc == TextEncoding::Same) ? det.hasBom : outBomExplicit;
+
+        stage = "TranscodeIn";
+        FILE* convIn = fin;
+        FILE* tmpIn = nullptr;
+        if (needInTrans) {
+          tmpIn = OpenTempFilePortable();
+          if (tmpIn) {
+            TranscodeFileToUtf8(fin, det.encoding, det.bomBytes, tmpIn);
+            std::fseek(tmpIn, 0, SEEK_SET);
+            convIn = tmpIn;
+          }
+        } else if (det.bomBytes > 0) {
+          std::fseek(fin, static_cast<long>(det.bomBytes), SEEK_SET);
+        }
+
+        FILE* convOut = fout;
+        FILE* tmpOut = nullptr;
+        if (needOutTrans) {
+          tmpOut = OpenTempFilePortable();
+          if (tmpOut) convOut = tmpOut;
+        } else if (writeBom && effOut == TextEncoding::Utf8) {
+          std::fwrite("\xEF\xBB\xBF", 1, 3, fout);
+        }
+
+        stage = "Convert";
+        auto tFile0 = std::chrono::steady_clock::now();
+        StreamOptions sopts;
+        sopts.numThreads = numThreads;
+        sopts.chunkTargetBytes = static_cast<size_t>(st.chunkKb) * 1024;
+        sopts.cancelFlag = &g_app->cancelFlag;
+        sopts.totalBytesHint = totalSize;
+        sopts.progressCb = [&](uint64_t done, uint64_t total) {
+          double dt = std::chrono::duration<double>(std::chrono::steady_clock::now() - tFile0).count();
+          double mbps = dt > 0.001 ? (done / (1024.0 * 1024.0)) / dt : 0.0;
+          std::lock_guard<std::mutex> lk(g_app->uiMu);
+          g_app->latestProg.fileIdx = i;
+          g_app->latestProg.totalFiles = files.size();
+          g_app->latestProg.bytesDone = done;
+          g_app->latestProg.bytesTotal = total;
+          g_app->latestProg.mbPerSec = mbps;
+          wchar_t msg[256];
+          swprintf(msg, 256, L"(%zu/%zu) %s / %s (%.1f MB/s)",
+                   i + 1, files.size(), FormatBytesW(done).c_str(), FormatBytesW(total).c_str(), mbps);
+          g_app->latestProg.statusText = msg;
+          PostMessageW(hwnd, WM_APP_PROGRESS, 0, 0);
+        };
+
+        StreamStats stats = ConvertStreamParallel(*engine, convIn, convOut, sopts);
+        stage = "TranscodeOut";
+        if (!stats.cancelled && needOutTrans && tmpOut) {
+          std::fflush(tmpOut);
+          std::fseek(tmpOut, 0, SEEK_SET);
+          TranscodeFileFromUtf8(tmpOut, effOut, writeBom, fout);
+        }
+
+        if (tmpOut) std::fclose(tmpOut);
+        if (tmpIn) std::fclose(tmpIn);
+        std::fclose(fin);
+        std::fclose(fout);
+
+        if (stats.cancelled) {
+          RemoveFileUtf8(outPath);
+          stage = "Log";
+          writeFileLog(stats.inputBytes, "CANCEL");
+          res.cancelled = true;
+          break;
+        }
+        ++res.succeeded;
+        {
+          std::lock_guard<std::mutex> lk(g_app->uiMu);
+          g_app->pendingNewOutputs.push_back(outPath);
+        }
+        stage = "Log";
+        writeFileLog(stats.inputBytes > 0 ? stats.inputBytes : totalSize, "OK");
+      }
+      res.elapsedSec = totalFileSec;
+      wchar_t buf[256];
+      if (lang == UiLang::En) {
+        if (res.cancelled) swprintf(buf, 256, L"Cancelled (%zu ok, %zu failed).", res.succeeded, res.failed);
+        else swprintf(buf, 256, L"Done! %zu ok, %zu failed | %.2f s (_%S suffix added)", res.succeeded, res.failed, res.elapsedSec, cfgId.c_str());
+      } else if (lang == UiLang::ZhCn) {
+        if (res.cancelled) swprintf(buf, 256, L"已取消（已完成 %zu 个，失败 %zu 个）。", res.succeeded, res.failed);
+        else swprintf(buf, 256, L"完成！成功 %zu 个，失败 %zu 个 ｜ 耗时 %.2f 秒（后缀 _%S）", res.succeeded, res.failed, res.elapsedSec, cfgId.c_str());
+      } else {
+        if (res.cancelled) swprintf(buf, 256, L"已取消（已完成 %zu 檔，失敗 %zu 檔）。", res.succeeded, res.failed);
+        else swprintf(buf, 256, L"完成！成功 %zu 檔，失敗 %zu 檔 ｜ 耗時 %.2f 秒（後綴 _%S）", res.succeeded, res.failed, res.elapsedSec, cfgId.c_str());
+      }
+      res.summary = buf;
+    } catch (const std::exception& e) {
+      res.summary = std::wstring(Tr(lang).loadFailed) + L"[" + Utf8ToWide(stage) + L"] " + Utf8ToWide(e.what());
+    }
+    {
+      std::lock_guard<std::mutex> lk(g_app->uiMu);
+      g_app->latestResult = std::move(res);
+    }
+    PostMessageW(hwnd, WM_APP_CONVERT_DONE, 0, 0);
+  });
+}
+
+void ApplyUiLanguage() {
+  const auto& s = SStr();
+  SetWindowTextW(g_app->hTabFiles, s.tabFiles);
+  SetWindowTextW(g_app->hTabText, s.tabText);
+  SetWindowTextW(g_app->hBtnSettings, s.settings);
+  SetWindowTextW(g_app->hLblSrc, s.src);
+  SetWindowTextW(g_app->hLblDst, s.dst);
+  SetWindowTextW(g_app->hChkPhrases, s.phrases);
+  SetWindowTextW(g_app->hChkJieba, s.jieba);
+  SetWindowTextW(g_app->hLblCfg, s.mode);
+  SetWindowTextW(g_app->hLblMru, s.recent);
+  SetWindowTextW(g_app->hLblSealHint, s.sealHint);
+
+  int si = CurrentSrcLangIdx();
+  int di = CurrentDstLangIdx();
+  PopulateSourceCombo(si);
+  PopulateTargetCombo(CurrentSrcLangIdx(), di);
+
+  SetWindowTextW(g_app->hBtnAddFiles, s.addFiles);
+  SetWindowTextW(g_app->hBtnClearFiles, s.clearList);
+  SetWindowTextW(g_app->hBtnRefreshFiles, s.refresh);
+  SetWindowTextW(g_app->hLblTargetFiles, s.targetFilesTitle);
+  SetWindowTextW(g_app->hLblInEnc, s.inEnc);
+  SetWindowTextW(g_app->hLblOutEnc, s.outEnc);
+  int inEi = static_cast<int>(SendMessageW(g_app->hCbInEnc, CB_GETCURSEL, 0, 0));
+  int outEi = static_cast<int>(SendMessageW(g_app->hCbOutEnc, CB_GETCURSEL, 0, 0));
+  const wchar_t* inLabels[] = {s.encAuto, L"UTF-8", L"UTF-16 LE", L"UTF-16 BE", L"Big5", L"GBK", L"GB18030", L"Shift_JIS", L"EUC-JP", L"ISO-2022-JP"};
+  const wchar_t* outLabels[] = {s.encSame, s.encUtf8NoBom, s.encUtf8Bom, L"UTF-16 LE", L"UTF-16 BE", L"Big5", L"GBK", L"GB18030", L"Shift_JIS"};
+  SendMessageW(g_app->hCbInEnc, CB_RESETCONTENT, 0, 0);
+  SendMessageW(g_app->hCbOutEnc, CB_RESETCONTENT, 0, 0);
+  for (int i = 0; i < kNumInEncs; ++i) SendMessageW(g_app->hCbInEnc, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(inLabels[i]));
+  for (int i = 0; i < kNumOutEncs; ++i) SendMessageW(g_app->hCbOutEnc, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(outLabels[i]));
+  SendMessageW(g_app->hCbInEnc, CB_SETCURSEL, std::max(0, inEi), 0);
+  SendMessageW(g_app->hCbOutEnc, CB_SETCURSEL, std::max(0, outEi), 0);
+
+  SetWindowTextW(g_app->hBtnStartFile, s.startConv);
+  SetWindowTextW(g_app->hBtnCancelFile, s.cancel);
+  SetWindowTextW(g_app->hBtnOpenDir, s.openDir);
+  SetWindowTextW(g_app->hLblLang, s.langLbl);
+  SetWindowTextW(g_app->hLblFileList, s.fileListTitle);
+  SetWindowTextW(g_app->hChkWriteLogMain, s.logShort);
+  SendMessageW(g_app->hChkWriteLogMain, BM_SETCHECK, g_app->settings.writeLog ? BST_CHECKED : BST_UNCHECKED, 0);
+
+  EnableWindow(g_app->hBtnStartFile, (g_app->hasShareDir && !g_app->jobRunning.load()) ? TRUE : FALSE);
+  EnableWindow(g_app->hBtnConvertNow, g_app->hasShareDir ? TRUE : FALSE);
+
+  SetWindowTextW(g_app->hLblInText, s.inTextTitle);
+  SetWindowTextW(g_app->hBtnPasteIn, s.paste);
+  SetWindowTextW(g_app->hBtnCopyIn, g_app->copyInFlash ? s.copied : s.copy);
+  SetWindowTextW(g_app->hBtnClearIn, s.clear);
+  SetWindowTextW(g_app->hLblOutText, s.outTextTitle);
+  SetWindowTextW(g_app->hBtnCopyOut, g_app->copyOutFlash ? s.copied : s.copy);
+  SetWindowTextW(g_app->hBtnSwapText, s.swap);
+  SetWindowTextW(g_app->hChkLive, s.liveConv);
+  SetWindowTextW(g_app->hBtnConvertNow, s.convertNow);
+  SetWindowTextW(g_app->hChkDiff, s.showDiff);
+  SetWindowTextW(g_app->hChkSegView, s.showSeg);
+  SetWindowTextW(g_app->hChkCandidates, s.showCand);
+  SetWindowTextW(g_app->hLblTextStatus, g_app->hasShareDir ? s.textInitHint : s.noShareWarn);
+
+  g_app->openccVersionLabel = ProbeOpenccVersionReadOnly(g_app->exeDir, g_app->searchDirs);
+  SetWindowTextW(g_app->hLblOpenccVer, g_app->openccVersionLabel.c_str());
+  UpdateSegViewAvailability();
+  PreviewSelectedFile();
+  UpdateFileSelectionStatus();
+  InvalidateRect(g_app->hwnd, nullptr, TRUE);
+}
+
+void ShowTab(int tab) {
+  g_app->activeTab = tab;
+  int fShow = (tab == 0) ? SW_SHOW : SW_HIDE;
+  int tShow = (tab == 1) ? SW_SHOW : SW_HIDE;
+
+  HWND fileCtrls[] = {
+      g_app->hLblTargetFiles, g_app->hEditTargetFiles,
+      g_app->hBtnAddFiles, g_app->hBtnClearFiles, g_app->hBtnRefreshFiles, g_app->hLblFileList, g_app->hListFiles,
+      g_app->hLblPreview, g_app->hEditPreview,
+      g_app->hLblInEnc, g_app->hCbInEnc, g_app->hLblOutEnc, g_app->hCbOutEnc,
+      g_app->hBtnStartFile, g_app->hBtnCancelFile, g_app->hBtnOpenDir,
+      g_app->hProgress, g_app->hChkWriteLogMain, g_app->hLblFileStatus};
+  for (HWND h : fileCtrls) ShowWindow(h, fShow);
+
+  bool segVis = (tab == 1) && (SendMessageW(g_app->hChkSegView, BM_GETCHECK, 0, 0) == BST_CHECKED);
+  HWND textCtrls[] = {
+      g_app->hLblInText, g_app->hBtnPasteIn, g_app->hBtnCopyIn, g_app->hBtnClearIn, g_app->hEditInText,
+      g_app->hLblOutText, g_app->hBtnCopyOut, g_app->hBtnSwapText, g_app->hEditOutText,
+      g_app->hChkLive, g_app->hBtnConvertNow, g_app->hChkDiff, g_app->hChkSegView,
+      g_app->hChkCandidates, g_app->hLblTextStatus};
+  for (HWND h : textCtrls) ShowWindow(h, tShow);
+  ShowWindow(g_app->hEditSegView, segVis ? SW_SHOW : SW_HIDE);
+
+  SetClassLongPtrW(g_app->hwnd, GCLP_HBRBACKGROUND, reinterpret_cast<LONG_PTR>(CurBgBrush()));
+  RedrawWindow(g_app->hwnd, nullptr, nullptr,
+               RDW_ERASE | RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+}
+
+void LayoutControls(int w, int h) {
+  int m = S(16);
+  int cw = std::max(S(700), w - m * 2);
+
+  // Header
+  int y = S(12);
+  MoveWindow(g_app->hTabFiles, m + S(200), y, S(126), S(36), TRUE);
+  MoveWindow(g_app->hTabText, m + S(334), y, S(126), S(36), TRUE);
+  MoveWindow(g_app->hBtnHelp, w - m - S(38), y, S(38), S(36), TRUE);
+  MoveWindow(g_app->hBtnSettings, w - m - S(124), y, S(80), S(36), TRUE);
+  MoveWindow(g_app->hCbUiLang, w - m - S(236), y + S(3), S(106), S(180), TRUE);
+  MoveWindow(g_app->hLblLang, w - m - S(290), y + S(7), S(48), S(24), TRUE);
+
+  // Shared Mode Bar (labels SS_RIGHT, tight to dropdowns, room for Hong Kong (hk) & tw2sp_jieba)
+  int modeY = S(66);
+  int mx = m + S(6);
+  MoveWindow(g_app->hLblSrc, mx, modeY + S(5), S(48), S(24), TRUE); mx += S(52);
+  MoveWindow(g_app->hCbSrc, mx, modeY, S(146), S(240), TRUE); mx += S(150);
+  RECT cbRc{};
+  GetWindowRect(g_app->hCbSrc, &cbRc);
+  int cbH = std::max(S(24), static_cast<int>(cbRc.bottom - cbRc.top));
+  MoveWindow(g_app->hBtnSwapLang, mx, modeY, S(34), cbH, TRUE); mx += S(38);
+  MoveWindow(g_app->hLblDst, mx, modeY + S(5), S(44), S(24), TRUE); mx += S(48);
+  MoveWindow(g_app->hCbDst, mx, modeY, S(146), S(240), TRUE); mx += S(152);
+  MoveWindow(g_app->hChkPhrases, mx, modeY + S(3), S(136), S(24), TRUE); mx += S(140);
+  MoveWindow(g_app->hChkJieba, mx, modeY + S(3), S(136), S(24), TRUE); mx += S(140);
+  MoveWindow(g_app->hLblCfg, mx, modeY + S(5), S(42), S(24), TRUE); mx += S(46);
+  int cfgRem = (w - m - S(10)) - mx;
+  int cfgW = std::clamp(cfgRem, S(145), S(168));
+  MoveWindow(g_app->hCbConfig, mx, modeY, cfgW, S(280), TRUE);
+  MoveWindow(g_app->hLblSealHint, m + S(10), modeY + S(32), cw - S(20), S(20), TRUE);
+
+  // Recent 6 (MRU) Quick Bar
+  int mruY = S(132);
+  MoveWindow(g_app->hLblMru, m + S(2), mruY + S(4), S(62), S(22), TRUE);
+  int mruX = m + S(66);
+  int mruGap = S(6);
+  int pillW = std::max(S(96), (cw - S(66) - mruGap * (kMruCount - 1)) / kMruCount);
+  for (int i = 0; i < kMruCount; ++i) {
+    MoveWindow(g_app->hBtnMru[i], mruX + i * (pillW + mruGap), mruY, pillW, S(28), TRUE);
+  }
+
+  // Content area bounds
+  int topY = S(168);
+  int footerH = S(34);
+  int botY = h - footerH - S(8);
+  int bodyH = std::max(S(260), botY - topY);
+
+  // File Tab layout (OpenCC_GUI-style target row + upper-right encoding dropdowns)
+  {
+    int fy = topY + S(2);
+    int lblInW = S(108), cbInW = S(140), lblOutW = S(120), cbOutW = S(170);
+    int encTotalW = lblInW + S(4) + cbInW + S(14) + lblOutW + S(4) + cbOutW;
+    int targetLblW = std::max(S(220), cw - encTotalW - S(10));
+    MoveWindow(g_app->hLblTargetFiles, m, fy + S(5), targetLblW, S(22), TRUE);
+
+    int ex = w - m - encTotalW;
+    MoveWindow(g_app->hLblInEnc, ex, fy + S(5), lblInW, S(22), TRUE); ex += lblInW + S(4);
+    MoveWindow(g_app->hCbInEnc, ex, fy, cbInW, S(240), TRUE); ex += cbInW + S(14);
+    MoveWindow(g_app->hLblOutEnc, ex, fy + S(5), lblOutW, S(22), TRUE); ex += lblOutW + S(4);
+    MoveWindow(g_app->hCbOutEnc, ex, fy, cbOutW, S(240), TRUE);
+
+    int rowY = fy + S(32);
+    int bRefW = S(96), bAddW = S(86), bClrW = S(68), bGap = S(6);
+    int rightBtnsW = bClrW + bGap + bAddW + bGap + bRefW;
+    int editW = std::max(S(200), cw - rightBtnsW - S(8));
+    MoveWindow(g_app->hEditTargetFiles, m, rowY + S(1), editW, S(28), TRUE);
+    int bx = m + editW + S(8);
+    MoveWindow(g_app->hBtnClearFiles, bx, rowY, bClrW, S(30), TRUE); bx += bClrW + bGap;
+    MoveWindow(g_app->hBtnAddFiles, bx, rowY, bAddW, S(30), TRUE); bx += bAddW + bGap;
+    MoveWindow(g_app->hBtnRefreshFiles, bx, rowY, bRefW, S(30), TRUE);
+
+    int midY = rowY + S(40);
+    int midH = std::max(S(160), bodyH - S(150));
+    int leftW = cw * 42 / 100;
+    int gap = S(12);
+    int rightX = m + leftW + gap;
+    int rightW = cw - leftW - gap;
+    MoveWindow(g_app->hLblFileList, m, midY, leftW, S(22), TRUE);
+    MoveWindow(g_app->hListFiles, m, midY + S(26), leftW, midH - S(26), TRUE);
+    MoveWindow(g_app->hLblPreview, rightX, midY, rightW, S(22), TRUE);
+    MoveWindow(g_app->hEditPreview, rightX, midY + S(26), rightW, midH - S(26), TRUE);
+
+    int actY = midY + midH + S(10);
+    MoveWindow(g_app->hBtnStartFile, m, actY, S(142), S(36), TRUE);
+    MoveWindow(g_app->hBtnCancelFile, m + S(152), actY, S(92), S(36), TRUE);
+    MoveWindow(g_app->hBtnOpenDir, m + S(254), actY, S(148), S(36), TRUE);
+    MoveWindow(g_app->hProgress, m + S(416), actY + S(7), std::max(S(120), cw - S(416)), S(22), TRUE);
+    MoveWindow(g_app->hLblFileStatus, m, actY + S(42), std::max(S(200), cw - S(88)), S(22), TRUE);
+    MoveWindow(g_app->hChkWriteLogMain, w - m - S(80), actY + S(40), S(80), S(24), TRUE);
+  }
+
+  // Text Tab layout
+  {
+    int ty = topY + S(2);
+    int halfW = (cw - S(12)) / 2;
+    int rx = m + halfW + S(12);
+    bool showSeg = (SendMessageW(g_app->hChkSegView, BM_GETCHECK, 0, 0) == BST_CHECKED);
+    int segH = showSeg ? S(96) : 0;
+    int edY = ty + S(34);
+    int edH = std::max(S(140), bodyH - S(116) - (showSeg ? segH + S(8) : 0));
+
+    MoveWindow(g_app->hLblInText, m, ty + S(6), S(140), S(22), TRUE);
+    MoveWindow(g_app->hBtnClearIn, m + halfW - S(68), ty, S(68), S(28), TRUE);
+    MoveWindow(g_app->hBtnCopyIn, m + halfW - S(142), ty, S(68), S(28), TRUE);
+    MoveWindow(g_app->hBtnPasteIn, m + halfW - S(216), ty, S(68), S(28), TRUE);
+    MoveWindow(g_app->hEditInText, m, edY, halfW, edH, TRUE);
+
+    MoveWindow(g_app->hLblOutText, rx, ty + S(6), S(150), S(22), TRUE);
+    MoveWindow(g_app->hBtnSwapText, rx + halfW - S(92), ty, S(92), S(28), TRUE);
+    MoveWindow(g_app->hBtnCopyOut, rx + halfW - S(166), ty, S(68), S(28), TRUE);
+    MoveWindow(g_app->hEditOutText, rx, edY, halfW, edH, TRUE);
+
+    int barY = edY + edH + S(8);
+    if (showSeg) {
+      MoveWindow(g_app->hEditSegView, m, barY, cw, segH, TRUE);
+      barY += segH + S(8);
+    }
+    // Convert Now leftmost; 4 option checkboxes spaced evenly; status on full row below
+    int btnW = S(118);
+    MoveWindow(g_app->hBtnConvertNow, m, barY + S(1), btnW, S(32), TRUE);
+    int optStart = m + btnW + S(26);
+    int optW = std::max(S(120), (cw - btnW - S(26)) / 4);
+    MoveWindow(g_app->hChkLive, optStart, barY + S(6), optW - S(8), S(24), TRUE);
+    MoveWindow(g_app->hChkDiff, optStart + optW, barY + S(6), optW - S(8), S(24), TRUE);
+    MoveWindow(g_app->hChkSegView, optStart + optW * 2, barY + S(6), optW - S(8), S(24), TRUE);
+    MoveWindow(g_app->hChkCandidates, optStart + optW * 3, barY + S(6), optW - S(8), S(24), TRUE);
+    MoveWindow(g_app->hLblTextStatus, m, barY + S(39), cw, S(22), TRUE);
+  }
+
+  // Footer
+  int fy = h - footerH + S(5);
+  MoveWindow(g_app->hLblVerLeft, m, fy, S(280), S(22), TRUE);
+  MoveWindow(g_app->hLinkGithub, m + S(286), fy, S(70), S(22), TRUE);
+  MoveWindow(g_app->hLblOpenccVer, w - m - S(360), fy, S(360), S(22), TRUE);
+}
+
+void DrawOwnerButton(const DRAWITEMSTRUCT* dis) {
+  HDC hdc = dis->hDC;
+  RECT rc = dis->rcItem;
+  bool pressed = (dis->itemState & ODS_SELECTED) != 0;
+  bool disabled = (dis->itemState & ODS_DISABLED) != 0;
+  const auto& th = CurTheme();
+
+  COLORREF bg = th.panel;
+  COLORREF fg = th.text;
+  COLORREF border = th.border;
+  bool bold = false;
+
+  if (dis->CtlID == ID_TAB_FILES || dis->CtlID == ID_TAB_TEXT) {
+    bool isFiles = (dis->CtlID == ID_TAB_FILES);
+    bool active = isFiles ? (g_app->activeTab == 0) : (g_app->activeTab == 1);
+    const ThemeColors& tabTh = isFiles ? kThemeFiles : kThemeText;
+    bg = active ? tabTh.accentSoft : th.panel;
+    fg = active ? tabTh.accent : th.muted;
+    border = active ? tabTh.accentBorder : th.border;
+    bold = active;
+
+    FillRect(hdc, &rc, CurBgBrush());
+    HBRUSH br = CreateSolidBrush(bg);
+    HPEN pen = CreatePen(PS_SOLID, 1, border);
+    HGDIOBJ oldBr = SelectObject(hdc, br);
+    HGDIOBJ oldPen = SelectObject(hdc, pen);
+    RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, S(6), S(6));
+    SelectObject(hdc, oldBr);
+    SelectObject(hdc, oldPen);
+    DeleteObject(br);
+    DeleteObject(pen);
+
+    if (active) {
+      RECT bar{rc.left + S(6), rc.bottom - S(3), rc.right - S(6), rc.bottom};
+      HBRUSH bbr = CreateSolidBrush(tabTh.accent);
+      FillRect(hdc, &bar, bbr);
+      DeleteObject(bbr);
+    }
+
+    wchar_t txt[128] = {};
+    GetWindowTextW(dis->hwndItem, txt, 128);
+    SetBkMode(hdc, TRANSPARENT);
+    SetTextColor(hdc, fg);
+    HGDIOBJ oldFont = SelectObject(hdc, bold ? g_app->fontBold : g_app->fontUi);
+    RECT tr = rc;
+    if (active) tr.bottom -= S(2);
+    DrawTextW(hdc, txt, -1, &tr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    SelectObject(hdc, oldFont);
+    return;
+  }
+
+  if (dis->CtlID >= ID_BTN_MRU_0 && dis->CtlID < ID_BTN_MRU_0 + kMruCount) {
+    int idx = static_cast<int>(dis->CtlID - ID_BTN_MRU_0);
+    if (static_cast<size_t>(idx) < g_app->settings.mruModes.size()) {
+      const std::string& mid = g_app->settings.mruModes[idx];
+      bool isCur = (mid == CurrentConfigId());
+      bool isVirt = IsVirtualModeId(mid);
+      if (isCur) {
+        bg = th.accentSoft;
+        border = th.accent;
+        fg = isVirt ? kColBlueText : th.accent;
+        bold = true;
+      } else {
+        bg = disabled ? th.subPanel : th.panel;
+        border = th.border;
+        fg = disabled ? th.muted : (isVirt ? kColBlueText : th.text);
+      }
+    }
+  } else {
+    switch (dis->CtlID) {
+      case ID_BTN_START_FILE:
+      case ID_BTN_CONVERT_NOW:
+        bg = disabled ? RGB(0xB8, 0xC6, 0xC3) : (pressed ? th.accentHover : th.accent);
+        fg = RGB(0xFF, 0xFF, 0xFF);
+        border = bg;
+        bold = true;
+        break;
+      case ID_BTN_CANCEL_FILE:
+        bg = disabled ? th.subPanel : kColCoralBg;
+        fg = disabled ? th.muted : kColCoralText;
+        border = disabled ? th.border : RGB(0xE8, 0xC4, 0xB8);
+        break;
+      case ID_BTN_COPY_IN:
+        if (g_app->copyInFlash) { bg = kColCopyBg; fg = kColCopyText; border = RGB(0xC3, 0xE6, 0xCB); bold = true; }
+        break;
+      case ID_BTN_COPY_OUT:
+        if (g_app->copyOutFlash) { bg = kColCopyBg; fg = kColCopyText; border = RGB(0xC3, 0xE6, 0xCB); bold = true; }
+        break;
+      default:
+        if (pressed) bg = th.subPanel;
+        break;
+    }
+  }
+
+  FillRect(hdc, &rc, CurBgBrush());
+  HBRUSH br = CreateSolidBrush(bg);
+  HPEN pen = CreatePen(PS_SOLID, 1, border);
+  HGDIOBJ oldBr = SelectObject(hdc, br);
+  HGDIOBJ oldPen = SelectObject(hdc, pen);
+  RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, S(8), S(8));
+  SelectObject(hdc, oldBr);
+  SelectObject(hdc, oldPen);
+  DeleteObject(br);
+  DeleteObject(pen);
+
+  wchar_t txt[128] = {};
+  GetWindowTextW(dis->hwndItem, txt, 128);
+  SetBkMode(hdc, TRANSPARENT);
+  SetTextColor(hdc, fg);
+  HGDIOBJ oldFont = SelectObject(hdc, bold ? g_app->fontBold : g_app->fontUi);
+  DrawTextW(hdc, txt, -1, &rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+  SelectObject(hdc, oldFont);
+}
+
+void DrawFileListItem(const DRAWITEMSTRUCT* dis) {
+  if (dis->itemID == static_cast<UINT>(-1)) return;
+  HDC hdc = dis->hDC;
+  RECT rc = dis->rcItem;
+  bool sel = (dis->itemState & ODS_SELECTED) != 0;
+  bool isFreshOut = false;
+  if (dis->itemID < g_app->filePaths.size()) {
+    isFreshOut = (g_app->recentOutputFiles.count(ToLowerAscii(g_app->filePaths[dis->itemID])) > 0);
+  }
+  COLORREF bg = sel ? RGB(0x00, 0x78, 0xD7) : (isFreshOut ? RGB(0xE3, 0xF5, 0xE6) : RGB(0xFF, 0xFF, 0xFF));
+  COLORREF fg = sel ? RGB(0xFF, 0xFF, 0xFF) : (isFreshOut ? RGB(0x1B, 0x5E, 0x20) : CurTheme().text);
+  HBRUSH br = CreateSolidBrush(bg);
+  FillRect(hdc, &rc, br);
+  DeleteObject(br);
+
+  int len = static_cast<int>(SendMessageW(dis->hwndItem, LB_GETTEXTLEN, dis->itemID, 0));
+  if (len > 0) {
+    std::wstring text(static_cast<size_t>(len) + 1, L'\0');
+    SendMessageW(dis->hwndItem, LB_GETTEXT, dis->itemID, reinterpret_cast<LPARAM>(text.data()));
+    text.resize(static_cast<size_t>(len));
+    rc.left += S(6);
+    SetBkMode(hdc, TRANSPARENT);
+    SetTextColor(hdc, fg);
+    HGDIOBJ oldF = SelectObject(hdc, g_app->fontUi);
+    DrawTextW(hdc, text.c_str(), -1, &rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    SelectObject(hdc, oldF);
+  }
+}
+
+void DrawConfigComboItem(const DRAWITEMSTRUCT* dis) {
+  if (dis->itemID == static_cast<UINT>(-1)) return;
+  HDC hdc = dis->hDC;
+  RECT rc = dis->rcItem;
+  bool sel = ((dis->itemState & ODS_SELECTED) != 0) ||
+             ((dis->itemState & ODS_COMBOBOXEDIT) != 0);
+  bool isVirt = false;
+  std::wstring text;
+  if (dis->itemID < g_app->configs.size()) {
+    isVirt = g_app->configs[dis->itemID].isVirtual;
+    text = g_app->configs[dis->itemID].display;
+  }
+  const auto& th = CurTheme();
+  COLORREF bg = sel ? th.accentSoft : th.panel;
+  COLORREF fg = isVirt ? kColBlueText : th.text;
+  HBRUSH br = CreateSolidBrush(bg);
+  FillRect(hdc, &rc, br);
+  DeleteObject(br);
+
+  rc.left += S(6);
+  SetBkMode(hdc, TRANSPARENT);
+  SetTextColor(hdc, fg);
+  HGDIOBJ oldFont = SelectObject(hdc, isVirt ? g_app->fontBold : g_app->fontUi);
+  DrawTextW(hdc, text.c_str(), -1, &rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+  SelectObject(hdc, oldFont);
+}
+
+LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+  const auto& th = CurTheme();
+  switch (msg) {
+    case WM_ERASEBKGND: {
+      HDC hdc = reinterpret_cast<HDC>(wp);
+      RECT rc; GetClientRect(hwnd, &rc);
+      FillRect(hdc, &rc, CurBgBrush());
+      return 1;
+    }
+    case WM_PAINT: {
+      PAINTSTRUCT ps;
+      HDC hdc = BeginPaint(hwnd, &ps);
+      RECT rc; GetClientRect(hwnd, &rc);
+      HPEN pen = CreatePen(PS_SOLID, 1, th.border);
+      HGDIOBJ op = SelectObject(hdc, pen);
+      HGDIOBJ ob = SelectObject(hdc, GetStockObject(NULL_BRUSH));
+      Rectangle(hdc, 0, 0, rc.right, rc.bottom);
+      SelectObject(hdc, ob);
+      SelectObject(hdc, op);
+      DeleteObject(pen);
+      EndPaint(hwnd, &ps);
+      return 0;
+    }
+    case WM_CTLCOLORSTATIC:
+    case WM_CTLCOLORDLG: {
+      HDC hdc = reinterpret_cast<HDC>(wp);
+      SetBkColor(hdc, th.bg);
+      SetTextColor(hdc, th.text);
+      return reinterpret_cast<LRESULT>(CurBgBrush());
+    }
+    case WM_CTLCOLORBTN: {
+      HDC hdc = reinterpret_cast<HDC>(wp);
+      SetBkColor(hdc, th.bg);
+      SetTextColor(hdc, th.text);
+      return reinterpret_cast<LRESULT>(CurBgBrush());
+    }
+    case WM_COMMAND: {
+      int id = LOWORD(wp);
+      if (id == ID_SET_RESET) {
+        SendDlgItemMessageW(hwnd, ID_SET_TOFU, BM_SETCHECK, BST_UNCHECKED, 0);
+        CheckRadioButton(hwnd, ID_SET_NORM_DEF, ID_SET_NORM_OFF, ID_SET_NORM_DEF);
+        CheckRadioButton(hwnd, ID_SET_SEG_DEF, ID_SET_SEG_MMSEG, ID_SET_SEG_DEF);
+        CheckRadioButton(hwnd, ID_SET_THR_AUTOM2, ID_SET_THR_SINGLE, ID_SET_THR_AUTOM2);
+        SendDlgItemMessageW(hwnd, ID_SET_KEEP_EOL, BM_SETCHECK, BST_CHECKED, 0);
+        CheckRadioButton(hwnd, ID_SET_CHUNK_256, ID_SET_CHUNK_1024, ID_SET_CHUNK_512);
+        SetDlgItemTextW(hwnd, ID_SET_EXTS, L"txt, text, log, md, srt");
+        SendDlgItemMessageW(hwnd, ID_SET_WRITE_LOG, BM_SETCHECK, BST_UNCHECKED, 0);
+        return 0;
+      }
+      if (id == ID_SET_OK) {
+        const auto& s = SStr();
+        wchar_t extBuf[512] = {};
+        GetDlgItemTextW(hwnd, ID_SET_EXTS, extBuf, 512);
+        std::string extUtf8 = WideToUtf8(extBuf);
+        auto danger = FindDangerousExts(extUtf8);
+        if (!danger.empty()) {
+          std::string joined;
+          for (size_t i = 0; i < danger.size(); ++i) {
+            if (i > 0) joined += ", ";
+            joined += danger[i];
+          }
+          wchar_t msgBuf[512];
+          swprintf(msgBuf, 512, s.setWarnMsg, Utf8ToWide(joined).c_str());
+          int ans = MessageBoxW(hwnd, msgBuf, s.setWarnTitle, MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2);
+          if (ans != IDYES) return 0;
+        }
+
+        GuiSettings st = g_app->settings;
+        st.includeTofu = (SendDlgItemMessageW(hwnd, ID_SET_TOFU, BM_GETCHECK, 0, 0) == BST_CHECKED);
+        if (IsDlgButtonChecked(hwnd, ID_SET_NORM_ON) == BST_CHECKED) st.normOverride = NormOverride::ForceOn;
+        else if (IsDlgButtonChecked(hwnd, ID_SET_NORM_OFF) == BST_CHECKED) st.normOverride = NormOverride::ForceOff;
+        else st.normOverride = NormOverride::Default;
+
+        if (IsDlgButtonChecked(hwnd, ID_SET_SEG_JIEBA) == BST_CHECKED) st.segOverride = SegOverride::ForceJieba;
+        else if (IsDlgButtonChecked(hwnd, ID_SET_SEG_MMSEG) == BST_CHECKED) st.segOverride = SegOverride::ForceMmseg;
+        else st.segOverride = SegOverride::Default;
+
+        if (IsDlgButtonChecked(hwnd, ID_SET_THR_ALL) == BST_CHECKED) st.threadMode = ThreadMode::All;
+        else if (IsDlgButtonChecked(hwnd, ID_SET_THR_SINGLE) == BST_CHECKED) st.threadMode = ThreadMode::Single;
+        else st.threadMode = ThreadMode::AutoMinus2;
+
+        st.keepEol = (SendDlgItemMessageW(hwnd, ID_SET_KEEP_EOL, BM_GETCHECK, 0, 0) == BST_CHECKED);
+        if (IsDlgButtonChecked(hwnd, ID_SET_CHUNK_256) == BST_CHECKED) st.chunkKb = 256;
+        else if (IsDlgButtonChecked(hwnd, ID_SET_CHUNK_1024) == BST_CHECKED) st.chunkKb = 1024;
+        else st.chunkKb = 512;
+        st.fileExts = NormalizeExtCsv(extUtf8);
+        st.writeLog = (SendDlgItemMessageW(hwnd, ID_SET_WRITE_LOG, BM_GETCHECK, 0, 0) == BST_CHECKED);
+
+        g_app->settings = st;
+        SaveGuiSettings(st);
+        if (g_app->hChkWriteLogMain) {
+          SendMessageW(g_app->hChkWriteLogMain, BM_SETCHECK, st.writeLog ? BST_CHECKED : BST_UNCHECKED, 0);
+        }
+        g_app->textEngine.reset();
+        UpdateSegViewAvailability();
+        ScanCurrentDirFiles();
+        DestroyWindow(hwnd);
+        return 0;
+      }
+      if (id == ID_SET_CANCEL) {
+        DestroyWindow(hwnd);
+        return 0;
+      }
+      break;
+    }
+    case WM_CLOSE:
+      DestroyWindow(hwnd);
+      return 0;
+    case WM_DESTROY:
+      if (g_app && g_app->hwnd) {
+        EnableWindow(g_app->hwnd, TRUE);
+        SetForegroundWindow(g_app->hwnd);
+      }
+      return 0;
+  }
+  return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+void ShowSettingsDialog() {
+  static bool registered = false;
+  if (!registered) {
+    WNDCLASSW wc{};
+    wc.lpfnWndProc = SettingsWndProc;
+    wc.hInstance = g_app->hInst;
+    wc.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));
+    wc.lpszClassName = L"OpenCCPlus_Settings";
+    RegisterClassW(&wc);
+    registered = true;
+  }
+  const auto& s = SStr();
+  RECT wr{0, 0, S(620), S(486)};
+  DWORD dStyle = WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE;
+  DWORD dEx = WS_EX_DLGMODALFRAME;
+  AdjustWindowRectEx(&wr, dStyle, FALSE, dEx);
+  int dw = wr.right - wr.left;
+  int dh = wr.bottom - wr.top;
+  RECT pr{}; GetWindowRect(g_app->hwnd, &pr);
+  int x = pr.left + ((pr.right - pr.left) - dw) / 2;
+  int y = pr.top + ((pr.bottom - pr.top) - dh) / 2;
+  EnableWindow(g_app->hwnd, FALSE);
+  HWND dlg = CreateWindowExW(dEx, L"OpenCCPlus_Settings", s.setTitle, dStyle,
+                             x, y, dw, dh, g_app->hwnd, nullptr, g_app->hInst, nullptr);
+  if (!dlg) {
+    EnableWindow(g_app->hwnd, TRUE);
+    return;
+  }
+  auto mk = [&](const wchar_t* cls, const wchar_t* txt, DWORD style, int cx, int cy, int cw, int ch, int id) {
+    HWND h = CreateWindowExW(0, cls, txt, WS_CHILD | WS_VISIBLE | style,
+                             S(cx), S(cy), S(cw), S(ch), dlg,
+                             reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), g_app->hInst, nullptr);
+    SendMessageW(h, WM_SETFONT, reinterpret_cast<WPARAM>(g_app->fontUi), TRUE);
+    return h;
+  };
+  const auto& st = g_app->settings;
+
+  HWND hTofu = mk(L"BUTTON", s.setTofu, BS_AUTOCHECKBOX, 22, 14, 576, 26, ID_SET_TOFU);
+  SendMessageW(hTofu, BM_SETCHECK, st.includeTofu ? BST_CHECKED : BST_UNCHECKED, 0);
+
+  mk(L"BUTTON", s.setNormGroup, BS_GROUPBOX, 22, 48, 576, 58, 0);
+  mk(L"BUTTON", s.setNormDef, BS_AUTORADIOBUTTON | WS_GROUP, 38, 72, 170, 24, ID_SET_NORM_DEF);
+  mk(L"BUTTON", s.setNormOn, BS_AUTORADIOBUTTON, 224, 72, 170, 24, ID_SET_NORM_ON);
+  mk(L"BUTTON", s.setNormOff, BS_AUTORADIOBUTTON, 410, 72, 170, 24, ID_SET_NORM_OFF);
+  int normChk = (st.normOverride == NormOverride::ForceOn) ? ID_SET_NORM_ON
+                : (st.normOverride == NormOverride::ForceOff) ? ID_SET_NORM_OFF : ID_SET_NORM_DEF;
+  CheckRadioButton(dlg, ID_SET_NORM_DEF, ID_SET_NORM_OFF, normChk);
+
+  mk(L"BUTTON", s.setSegGroup, BS_GROUPBOX, 22, 114, 576, 58, 0);
+  mk(L"BUTTON", s.setSegDef, BS_AUTORADIOBUTTON | WS_GROUP, 38, 138, 170, 24, ID_SET_SEG_DEF);
+  mk(L"BUTTON", s.setSegJieba, BS_AUTORADIOBUTTON, 224, 138, 170, 24, ID_SET_SEG_JIEBA);
+  mk(L"BUTTON", s.setSegMmseg, BS_AUTORADIOBUTTON, 410, 138, 170, 24, ID_SET_SEG_MMSEG);
+  int segChk = (st.segOverride == SegOverride::ForceJieba) ? ID_SET_SEG_JIEBA
+               : (st.segOverride == SegOverride::ForceMmseg) ? ID_SET_SEG_MMSEG : ID_SET_SEG_DEF;
+  CheckRadioButton(dlg, ID_SET_SEG_DEF, ID_SET_SEG_MMSEG, segChk);
+
+  mk(L"BUTTON", s.setThrGroup, BS_GROUPBOX, 22, 180, 576, 58, 0);
+  mk(L"BUTTON", s.setThrAutoM2, BS_AUTORADIOBUTTON | WS_GROUP, 38, 204, 218, 24, ID_SET_THR_AUTOM2);
+  mk(L"BUTTON", s.setThrAll, BS_AUTORADIOBUTTON, 268, 204, 148, 24, ID_SET_THR_ALL);
+  mk(L"BUTTON", s.setThrSingle, BS_AUTORADIOBUTTON, 424, 204, 160, 24, ID_SET_THR_SINGLE);
+  int thrChk = (st.threadMode == ThreadMode::All) ? ID_SET_THR_ALL
+               : (st.threadMode == ThreadMode::Single) ? ID_SET_THR_SINGLE : ID_SET_THR_AUTOM2;
+  CheckRadioButton(dlg, ID_SET_THR_AUTOM2, ID_SET_THR_SINGLE, thrChk);
+
+  mk(L"BUTTON", s.setChunkLbl, BS_GROUPBOX, 22, 246, 576, 58, 0);
+  mk(L"BUTTON", s.setChunk256, BS_AUTORADIOBUTTON | WS_GROUP, 38, 270, 176, 24, ID_SET_CHUNK_256);
+  mk(L"BUTTON", s.setChunk512, BS_AUTORADIOBUTTON, 222, 270, 160, 24, ID_SET_CHUNK_512);
+  mk(L"BUTTON", s.setChunk1024, BS_AUTORADIOBUTTON, 390, 270, 198, 24, ID_SET_CHUNK_1024);
+  int chunkChk = (st.chunkKb <= 384) ? ID_SET_CHUNK_256
+                 : (st.chunkKb >= 768) ? ID_SET_CHUNK_1024 : ID_SET_CHUNK_512;
+  CheckRadioButton(dlg, ID_SET_CHUNK_256, ID_SET_CHUNK_1024, chunkChk);
+
+  HWND hEol = mk(L"BUTTON", s.setKeepEol, BS_AUTOCHECKBOX, 22, 314, 576, 26, ID_SET_KEEP_EOL);
+  SendMessageW(hEol, BM_SETCHECK, st.keepEol ? BST_CHECKED : BST_UNCHECKED, 0);
+
+  mk(L"STATIC", s.setExtLbl, 0, 22, 354, 346, 24, 0);
+  mk(L"EDIT", Utf8ToWide(st.fileExts).c_str(), WS_BORDER | ES_AUTOHSCROLL, 374, 350, 224, 28, ID_SET_EXTS);
+
+  HWND hLog = mk(L"BUTTON", s.setWriteLog, BS_AUTOCHECKBOX, 22, 392, 500, 26, ID_SET_WRITE_LOG);
+  SendMessageW(hLog, BM_SETCHECK, st.writeLog ? BST_CHECKED : BST_UNCHECKED, 0);
+
+  mk(L"BUTTON", s.setReset, 0, 22, 438, 146, 32, ID_SET_RESET);
+  mk(L"BUTTON", s.setSave, BS_DEFPUSHBUTTON, 406, 438, 92, 32, ID_SET_OK);
+  mk(L"BUTTON", s.setCancel, 0, 506, 438, 92, 32, ID_SET_CANCEL);
+}
+
+LRESULT CALLBACK HelpWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+  const auto& th = CurTheme();
+  switch (msg) {
+    case WM_ERASEBKGND: {
+      HDC hdc = reinterpret_cast<HDC>(wp);
+      RECT rc; GetClientRect(hwnd, &rc);
+      FillRect(hdc, &rc, CurBgBrush());
+      return 1;
+    }
+    case WM_PAINT: {
+      PAINTSTRUCT ps;
+      HDC hdc = BeginPaint(hwnd, &ps);
+      RECT rc; GetClientRect(hwnd, &rc);
+      // 1px Morandi border around dialog
+      HPEN pen = CreatePen(PS_SOLID, 1, th.border);
+      HGDIOBJ op = SelectObject(hdc, pen);
+      HGDIOBJ ob = SelectObject(hdc, GetStockObject(NULL_BRUSH));
+      Rectangle(hdc, 0, 0, rc.right, rc.bottom);
+      SelectObject(hdc, ob);
+      SelectObject(hdc, op);
+      DeleteObject(pen);
+
+      // Header icon (crisp 1:1 48x48 native frame) + larger title
+      if (g_app->hIcon48) {
+        DrawIconEx(hdc, S(20), S(12), g_app->hIcon48, 48, 48, 0, nullptr, DI_NORMAL);
+      }
+      SetBkMode(hdc, TRANSPARENT);
+      SetTextColor(hdc, th.accent);
+      HGDIOBJ oldF = SelectObject(hdc, g_app->fontTitle);
+      std::wstring head = std::wstring(L"OpenCC Plus v") + kAppVerW;
+      RECT tr{S(20) + 56, S(14), rc.right - S(20), S(60)};
+      DrawTextW(hdc, head.c_str(), -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+      SelectObject(hdc, oldF);
+
+      HPEN dpen = CreatePen(PS_SOLID, 1, th.border);
+      op = SelectObject(hdc, dpen);
+      MoveToEx(hdc, S(20), S(68), nullptr);
+      LineTo(hdc, rc.right - S(20), S(68));
+      SelectObject(hdc, op);
+      DeleteObject(dpen);
+
+      EndPaint(hwnd, &ps);
+      return 0;
+    }
+    case WM_CTLCOLORSTATIC:
+    case WM_CTLCOLORDLG: {
+      HDC hdc = reinterpret_cast<HDC>(wp);
+      SetBkColor(hdc, th.bg);
+      SetTextColor(hdc, th.text);
+      return reinterpret_cast<LRESULT>(CurBgBrush());
+    }
+    case WM_NOTIFY: {
+      auto* nm = reinterpret_cast<NMHDR*>(lp);
+      if (nm->idFrom == ID_HELP_GITHUB && (nm->code == NM_CLICK || nm->code == NM_RETURN)) {
+        ShellExecuteW(nullptr, L"open", kGitHubUrl, nullptr, nullptr, SW_SHOWNORMAL);
+      }
+      break;
+    }
+    case WM_COMMAND:
+      if (LOWORD(wp) == ID_HELP_CLOSE) { DestroyWindow(hwnd); return 0; }
+      break;
+    case WM_CLOSE:
+      DestroyWindow(hwnd);
+      return 0;
+    case WM_DESTROY:
+      if (g_app && g_app->hwnd) {
+        EnableWindow(g_app->hwnd, TRUE);
+        SetForegroundWindow(g_app->hwnd);
+      }
+      return 0;
+  }
+  return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+void ShowHelpDialog() {
+  static bool registered = false;
+  if (!registered) {
+    WNDCLASSW wc{};
+    wc.lpfnWndProc = HelpWndProc;
+    wc.hInstance = g_app->hInst;
+    wc.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));
+    wc.lpszClassName = L"OpenCCPlus_Help";
+    RegisterClassW(&wc);
+    registered = true;
+  }
+  const auto& s = SStr();
+  RECT wr{0, 0, S(590), S(472)};
+  DWORD dStyle = WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE;
+  DWORD dEx = WS_EX_DLGMODALFRAME;
+  AdjustWindowRectEx(&wr, dStyle, FALSE, dEx);
+  int dw = wr.right - wr.left;
+  int dh = wr.bottom - wr.top;
+  RECT pr{}; GetWindowRect(g_app->hwnd, &pr);
+  int x = pr.left + ((pr.right - pr.left) - dw) / 2;
+  int y = pr.top + ((pr.bottom - pr.top) - dh) / 2;
+  EnableWindow(g_app->hwnd, FALSE);
+  HWND dlg = CreateWindowExW(dEx, L"OpenCCPlus_Help", s.helpTitle, dStyle,
+                             x, y, dw, dh, g_app->hwnd, nullptr, g_app->hInst, nullptr);
+  if (!dlg) {
+    EnableWindow(g_app->hwnd, TRUE);
+    return;
+  }
+  HWND hTxt = CreateWindowExW(0, L"STATIC", s.helpBody, WS_CHILD | WS_VISIBLE | SS_NOPREFIX,
+                              S(20), S(80), S(550), S(268), dlg, nullptr, g_app->hInst, nullptr);
+  SendMessageW(hTxt, WM_SETFONT, reinterpret_cast<WPARAM>(g_app->fontUi), TRUE);
+
+  std::wstring linkHtml = std::wstring(s.helpMore) +
+                          L"<a href=\"https://github.com/skyuns/OpenCC-Plus\">https://github.com/skyuns/OpenCC-Plus</a>";
+  HWND hLink = CreateWindowExW(0, WC_LINK, linkHtml.c_str(),
+                               WS_CHILD | WS_VISIBLE, S(20), S(358), S(550), S(26), dlg,
+                               reinterpret_cast<HMENU>(ID_HELP_GITHUB), g_app->hInst, nullptr);
+  SendMessageW(hLink, WM_SETFONT, reinterpret_cast<WPARAM>(g_app->fontUi), TRUE);
+
+  HWND hAuth = CreateWindowExW(0, L"STATIC", s.helpAuthor, WS_CHILD | WS_VISIBLE,
+                               S(20), S(390), S(550), S(24), dlg, nullptr, g_app->hInst, nullptr);
+  SendMessageW(hAuth, WM_SETFONT, reinterpret_cast<WPARAM>(g_app->fontUi), TRUE);
+
+  HWND hBtn = CreateWindowExW(0, L"BUTTON", s.helpClose, WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON,
+                              S(472), S(422), S(98), S(34), dlg,
+                              reinterpret_cast<HMENU>(ID_HELP_CLOSE), g_app->hInst, nullptr);
+  SendMessageW(hBtn, WM_SETFONT, reinterpret_cast<WPARAM>(g_app->fontUi), TRUE);
+}
+
+void CreateMainControls(HWND hwnd) {
+  auto mk = [&](const wchar_t* cls, const wchar_t* txt, DWORD style, DWORD exStyle, int id, HFONT f = nullptr) {
+    HWND h = CreateWindowExW(exStyle, cls, txt, WS_CHILD | WS_VISIBLE | style,
+                             0, 0, 10, 10, hwnd,
+                             reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), g_app->hInst, nullptr);
+    SendMessageW(h, WM_SETFONT, reinterpret_cast<WPARAM>(f ? f : g_app->fontUi), TRUE);
+    return h;
+  };
+
+  // Header
+  g_app->hTabFiles = mk(L"BUTTON", L"", BS_OWNERDRAW, 0, ID_TAB_FILES, g_app->fontBold);
+  g_app->hTabText = mk(L"BUTTON", L"", BS_OWNERDRAW, 0, ID_TAB_TEXT, g_app->fontBold);
+  g_app->hLblLang = mk(L"STATIC", L"", SS_RIGHT, 0, ID_LBL_LANG, g_app->fontSmall);
+  g_app->hCbUiLang = mk(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL, 0, ID_CB_UI_LANG);
+  SendMessageW(g_app->hCbUiLang, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"繁體中文"));
+  SendMessageW(g_app->hCbUiLang, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"简体中文"));
+  SendMessageW(g_app->hCbUiLang, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"English"));
+  SendMessageW(g_app->hCbUiLang, CB_SETCURSEL, static_cast<int>(g_app->settings.uiLang), 0);
+  g_app->hBtnSettings = mk(L"BUTTON", L"", BS_OWNERDRAW, 0, ID_BTN_SETTINGS);
+  g_app->hBtnHelp = mk(L"BUTTON", L"?", BS_OWNERDRAW, 0, ID_BTN_HELP, g_app->fontBold);
+
+  // Mode Bar (labels right-aligned next to dropdowns)
+  g_app->hLblSrc = mk(L"STATIC", L"", SS_RIGHT, 0, 0);
+  g_app->hCbSrc = mk(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL, 0, ID_CB_SRC);
+  g_app->hBtnSwapLang = mk(L"BUTTON", L"⇄", BS_OWNERDRAW, 0, ID_BTN_SWAP_LANG);
+  g_app->hLblDst = mk(L"STATIC", L"", SS_RIGHT, 0, 0);
+  g_app->hCbDst = mk(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL, 0, ID_CB_DST);
+  g_app->hChkPhrases = mk(L"BUTTON", L"", BS_AUTOCHECKBOX, 0, ID_CHK_PHRASES);
+  g_app->hChkJieba = mk(L"BUTTON", L"", BS_AUTOCHECKBOX, 0, ID_CHK_JIEBA);
+  if (!g_app->hasJiebaDict) EnableWindow(g_app->hChkJieba, FALSE);
+  g_app->hLblCfg = mk(L"STATIC", L"", SS_RIGHT, 0, 0);
+  g_app->hCbConfig = mk(L"COMBOBOX", L"", CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS | WS_VSCROLL, 0, ID_CB_CONFIG);
+  for (const auto& c : g_app->configs) {
+    SendMessageW(g_app->hCbConfig, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(c.display.c_str()));
+  }
+  g_app->hLblSealHint = mk(L"STATIC", L"", 0, 0, ID_LBL_SEAL_HINT, g_app->fontSmall);
+  ShowWindow(g_app->hLblSealHint, SW_HIDE);
+
+  // Recent 6 (MRU) Quick Bar
+  g_app->hLblMru = mk(L"STATIC", L"", 0, 0, ID_LBL_MRU, g_app->fontSmall);
+  for (int i = 0; i < kMruCount; ++i) {
+    g_app->hBtnMru[i] = mk(L"BUTTON", L"", BS_OWNERDRAW, 0, ID_BTN_MRU_0 + i, g_app->fontSmall);
+  }
+
+  // File Tab
+  g_app->hLblTargetFiles = mk(L"STATIC", L"", 0, 0, ID_LBL_TARGET_FILES, g_app->fontBold);
+  g_app->hEditTargetFiles = mk(L"EDIT", L"", ES_AUTOHSCROLL | ES_READONLY,
+                               WS_EX_CLIENTEDGE, ID_EDIT_TARGET_FILES);
+  g_app->hBtnAddFiles = mk(L"BUTTON", L"", BS_OWNERDRAW, 0, ID_BTN_ADD_FILES);
+  g_app->hBtnClearFiles = mk(L"BUTTON", L"", BS_OWNERDRAW, 0, ID_BTN_CLEAR_FILES);
+  g_app->hBtnRefreshFiles = mk(L"BUTTON", L"", BS_OWNERDRAW, 0, ID_BTN_REFRESH_FILES);
+  g_app->hLblFileList = mk(L"STATIC", L"", 0, 0, ID_LBL_FILE_LIST, g_app->fontBold);
+  g_app->hListFiles = mk(L"LISTBOX", L"",
+                         LBS_NOTIFY | LBS_EXTENDEDSEL | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | WS_VSCROLL | WS_HSCROLL,
+                         WS_EX_CLIENTEDGE, ID_LIST_FILES);
+  SendMessageW(g_app->hListFiles, LB_SETITEMHEIGHT, 0, S(24));
+  SetWindowTheme(g_app->hListFiles, L"", L"");
+  g_app->hLblPreview = mk(L"STATIC", L"", 0, 0, ID_LBL_PREVIEW, g_app->fontBold);
+  g_app->hEditPreview = mk(L"EDIT", L"", ES_MULTILINE | ES_READONLY | WS_VSCROLL | WS_HSCROLL,
+                           WS_EX_CLIENTEDGE, ID_EDIT_PREVIEW, g_app->fontMono);
+  SetWindowTheme(g_app->hEditPreview, L"", L"");
+  g_app->hLblInEnc = mk(L"STATIC", L"", SS_RIGHT, 0, 0);
+  g_app->hCbInEnc = mk(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL, 0, ID_CB_IN_ENC);
+  g_app->hLblOutEnc = mk(L"STATIC", L"", SS_RIGHT, 0, 0);
+  g_app->hCbOutEnc = mk(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL, 0, ID_CB_OUT_ENC);
+  g_app->hBtnStartFile = mk(L"BUTTON", L"", BS_OWNERDRAW, 0, ID_BTN_START_FILE);
+  g_app->hBtnCancelFile = mk(L"BUTTON", L"", BS_OWNERDRAW, 0, ID_BTN_CANCEL_FILE);
+  EnableWindow(g_app->hBtnCancelFile, FALSE);
+  g_app->hBtnOpenDir = mk(L"BUTTON", L"", BS_OWNERDRAW, 0, ID_BTN_OPEN_DIR);
+  g_app->hProgress = mk(PROGRESS_CLASSW, L"", PBS_SMOOTH, 0, ID_PROGRESS_FILE);
+  g_app->hChkWriteLogMain = mk(L"BUTTON", L"", BS_AUTOCHECKBOX, 0, ID_CHK_WRITE_LOG_MAIN, g_app->fontSmall);
+  SendMessageW(g_app->hChkWriteLogMain, BM_SETCHECK, g_app->settings.writeLog ? BST_CHECKED : BST_UNCHECKED, 0);
+  g_app->hLblFileStatus = mk(L"STATIC", L"", 0, 0, ID_LBL_FILE_STATUS, g_app->fontSmall);
+
+  // Text Tab
+  g_app->hLblInText = mk(L"STATIC", L"", 0, 0, ID_LBL_IN_TEXT, g_app->fontBold);
+  g_app->hBtnPasteIn = mk(L"BUTTON", L"", BS_OWNERDRAW, 0, ID_BTN_PASTE_IN);
+  g_app->hBtnCopyIn = mk(L"BUTTON", L"", BS_OWNERDRAW, 0, ID_BTN_COPY_IN);
+  g_app->hBtnClearIn = mk(L"BUTTON", L"", BS_OWNERDRAW, 0, ID_BTN_CLEAR_IN);
+  g_app->hEditInText = mk(g_app->richEditClass, L"", ES_MULTILINE | ES_WANTRETURN | WS_VSCROLL | ES_AUTOVSCROLL,
+                          WS_EX_CLIENTEDGE, ID_EDIT_IN_TEXT);
+  SetWindowTheme(g_app->hEditInText, L"", L"");
+  SendMessageW(g_app->hEditInText, EM_SETEVENTMASK, 0, ENM_CHANGE);
+  SendMessageW(g_app->hEditInText, EM_EXLIMITTEXT, 0, static_cast<LPARAM>(kTextPasteMaxBytes));
+  SetWindowSubclass(g_app->hEditInText, RichEditInSubclassProc, 1, 0);
+
+  g_app->hLblOutText = mk(L"STATIC", L"", 0, 0, ID_LBL_OUT_TEXT, g_app->fontBold);
+  g_app->hBtnCopyOut = mk(L"BUTTON", L"", BS_OWNERDRAW, 0, ID_BTN_COPY_OUT);
+  g_app->hBtnSwapText = mk(L"BUTTON", L"", BS_OWNERDRAW, 0, ID_BTN_SWAP_TEXT);
+  g_app->hEditOutText = mk(g_app->richEditClass, L"", ES_MULTILINE | ES_READONLY | WS_VSCROLL | ES_AUTOVSCROLL,
+                           WS_EX_CLIENTEDGE, ID_EDIT_OUT_TEXT);
+  SetWindowTheme(g_app->hEditOutText, L"", L"");
+  SendMessageW(g_app->hEditOutText, EM_EXLIMITTEXT, 0, static_cast<LPARAM>(kTextPasteMaxBytes));
+  SetWindowSubclass(g_app->hEditOutText, RichEditOutSubclassProc, 2, 0);
+
+  g_app->hChkLive = mk(L"BUTTON", L"", BS_AUTOCHECKBOX, 0, ID_CHK_LIVE);
+  SendMessageW(g_app->hChkLive, BM_SETCHECK, BST_UNCHECKED, 0);
+  g_app->hBtnConvertNow = mk(L"BUTTON", L"", BS_OWNERDRAW, 0, ID_BTN_CONVERT_NOW);
+  g_app->hChkDiff = mk(L"BUTTON", L"", BS_AUTOCHECKBOX, 0, ID_CHK_DIFF);
+  SendMessageW(g_app->hChkDiff, BM_SETCHECK, BST_UNCHECKED, 0);
+  g_app->hChkSegView = mk(L"BUTTON", L"", BS_AUTOCHECKBOX, 0, ID_CHK_SEG_VIEW);
+  g_app->hChkCandidates = mk(L"BUTTON", L"", BS_AUTOCHECKBOX, 0, ID_CHK_CANDIDATES);
+  SendMessageW(g_app->hChkCandidates, BM_SETCHECK, BST_UNCHECKED, 0);
+  g_app->hEditSegView = mk(g_app->richEditClass, L"", ES_MULTILINE | ES_READONLY | WS_VSCROLL | ES_AUTOVSCROLL,
+                           WS_EX_CLIENTEDGE, ID_EDIT_SEG_VIEW);
+  SetWindowTheme(g_app->hEditSegView, L"", L"");
+  g_app->hLblTextStatus = mk(L"STATIC", L"", 0, 0, ID_LBL_TEXT_STATUS, g_app->fontSmall);
+
+  // Footer
+  std::wstring verLbl = std::wstring(L"OpenCC Plus v") + kAppVerW + L" ｜ Apache-2.0";
+  g_app->hLblVerLeft = mk(L"STATIC", verLbl.c_str(), 0, 0, ID_LBL_VER_LEFT, g_app->fontSmall);
+  g_app->hLinkGithub = mk(WC_LINK, L"<a href=\"https://github.com/skyuns/OpenCC-Plus\">GitHub</a>",
+                          0, 0, ID_LINK_GITHUB, g_app->fontSmall);
+  g_app->hLblOpenccVer = mk(L"STATIC", g_app->openccVersionLabel.c_str(), SS_RIGHT, 0, ID_LBL_OPENCC_VER, g_app->fontSmall);
+
+  ApplyUiLanguage();
+
+  if (!g_app->configs.empty()) {
+    int defIdx = FindConfigIndex("tw2sp_jieba");
+    if (defIdx < 0) defIdx = FindConfigIndex("s2twp");
+    if (defIdx < 0) defIdx = FindConfigIndex("s2t");
+    if (defIdx < 0) defIdx = 0;
+    SendMessageW(g_app->hCbConfig, CB_SETCURSEL, defIdx, 0);
+    SyncSelectorsFromConfig();
+  }
+  UpdateMruButtons();
+  ScanCurrentDirFiles();
+  ShowTab(0);
+}
+
+LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+  switch (msg) {
+    case WM_CREATE:
+      g_app->hwnd = hwnd;
+      DragAcceptFiles(hwnd, TRUE);
+      CreateMainControls(hwnd);
+      return 0;
+
+    case WM_SIZE:
+      LayoutControls(LOWORD(lp), HIWORD(lp));
+      UpdateTargetFilesEditBox();
+      RedrawWindow(hwnd, nullptr, nullptr, RDW_ERASE | RDW_INVALIDATE | RDW_ALLCHILDREN);
+      return 0;
+
+    case WM_GETMINMAXINFO: {
+      auto* mmi = reinterpret_cast<MINMAXINFO*>(lp);
+      mmi->ptMinTrackSize.x = S(1080);
+      mmi->ptMinTrackSize.y = S(660);
+      return 0;
+    }
+
+    case WM_PAINT: {
+      const auto& th = CurTheme();
+      PAINTSTRUCT ps;
+      HDC hdc = BeginPaint(hwnd, &ps);
+      RECT rc; GetClientRect(hwnd, &rc);
+      FillRect(hdc, &rc, CurBgBrush());
+
+      int m = S(16);
+      bool use48 = (g_app->dpi >= 120 && g_app->hIcon48 != nullptr);
+      int icoSz = use48 ? 48 : 32;
+      int icoY = std::max(4, (S(56) - icoSz) / 2);
+      HICON ico = use48 ? g_app->hIcon48 : g_app->hIcon32;
+      if (ico) {
+        DrawIconEx(hdc, m, icoY, ico, icoSz, icoSz, 0, nullptr, DI_NORMAL);
+      }
+      SetBkMode(hdc, TRANSPARENT);
+      SetTextColor(hdc, th.accent);
+      HGDIOBJ oldFont = SelectObject(hdc, g_app->fontTitle);
+      RECT tr{m + icoSz + S(10), S(12), m + S(200), S(48)};
+      DrawTextW(hdc, L"OpenCC Plus", -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+      SelectObject(hdc, oldFont);
+
+      // Card behind Mode Bar (extra bottom padding for Seal font hint)
+      RECT modeCard{m, S(56), rc.right - m, S(124)};
+      HPEN pen = CreatePen(PS_SOLID, 1, th.border);
+      HGDIOBJ ob = SelectObject(hdc, g_app->brPanel);
+      HGDIOBJ op = SelectObject(hdc, pen);
+      RoundRect(hdc, modeCard.left, modeCard.top, modeCard.right, modeCard.bottom, S(10), S(10));
+      SelectObject(hdc, ob);
+      SelectObject(hdc, op);
+      DeleteObject(pen);
+
+      // Footer divider
+      HPEN fpen = CreatePen(PS_SOLID, 1, th.border);
+      op = SelectObject(hdc, fpen);
+      MoveToEx(hdc, m, rc.bottom - S(36), nullptr);
+      LineTo(hdc, rc.right - m, rc.bottom - S(36));
+      SelectObject(hdc, op);
+      DeleteObject(fpen);
+
+      EndPaint(hwnd, &ps);
+      return 0;
+    }
+
+    case WM_CTLCOLORSTATIC: {
+      const auto& th = CurTheme();
+      HDC hdc = reinterpret_cast<HDC>(wp);
+      HWND hCtrl = reinterpret_cast<HWND>(lp);
+      if (hCtrl == g_app->hLblSrc || hCtrl == g_app->hLblDst || hCtrl == g_app->hLblCfg ||
+          hCtrl == g_app->hChkPhrases || hCtrl == g_app->hChkJieba || hCtrl == g_app->hLblSealHint) {
+        SetBkColor(hdc, th.panel);
+        SetTextColor(hdc, hCtrl == g_app->hLblSealHint ? kColWarnText : th.text);
+        return reinterpret_cast<LRESULT>(g_app->brPanel);
+      }
+      SetBkColor(hdc, th.bg);
+      bool muted = (hCtrl == g_app->hLblVerLeft || hCtrl == g_app->hLblOpenccVer ||
+                    hCtrl == g_app->hLblFileStatus || hCtrl == g_app->hLblTextStatus ||
+                    hCtrl == g_app->hLblMru);
+      SetTextColor(hdc, muted ? th.muted : th.text);
+      return reinterpret_cast<LRESULT>(CurBgBrush());
+    }
+
+    case WM_CTLCOLORBTN: {
+      const auto& th = CurTheme();
+      HDC hdc = reinterpret_cast<HDC>(wp);
+      HWND hCtrl = reinterpret_cast<HWND>(lp);
+      if (hCtrl == g_app->hChkPhrases || hCtrl == g_app->hChkJieba) {
+        SetBkColor(hdc, th.panel);
+        SetTextColor(hdc, th.text);
+        return reinterpret_cast<LRESULT>(g_app->brPanel);
+      }
+      SetBkColor(hdc, th.bg);
+      SetTextColor(hdc, th.text);
+      return reinterpret_cast<LRESULT>(CurBgBrush());
+    }
+
+    case WM_DRAWITEM: {
+      auto* dis = reinterpret_cast<DRAWITEMSTRUCT*>(lp);
+      if (dis->CtlID == ID_CB_CONFIG) { DrawConfigComboItem(dis); return TRUE; }
+      if (dis->CtlID == ID_LIST_FILES) { DrawFileListItem(dis); return TRUE; }
+      DrawOwnerButton(dis);
+      return TRUE;
+    }
+
+    case WM_DROPFILES: {
+      HDROP hDrop = reinterpret_cast<HDROP>(wp);
+      UINT count = DragQueryFileW(hDrop, 0xFFFFFFFF, nullptr, 0);
+      std::vector<std::string> dropped;
+      for (UINT i = 0; i < count; ++i) {
+        UINT len = DragQueryFileW(hDrop, i, nullptr, 0);
+        if (len > 0) {
+          std::wstring p(len + 1, L'\0');
+          DragQueryFileW(hDrop, i, p.data(), len + 1);
+          p.resize(len);
+          std::string u = WideToUtf8(p);
+          if (IsRegularFileUtf8(u)) dropped.push_back(std::move(u));
+        }
+      }
+      DragFinish(hDrop);
+      if (!dropped.empty()) {
+        std::string dropDir = DirNameUtf8(dropped[0]);
+        if (!dropDir.empty()) g_app->currentDir = dropDir;
+        g_app->droppedBatchFiles = std::move(dropped);
+        ScanCurrentDirFiles();
+        SendMessageW(g_app->hListFiles, LB_SETSEL, FALSE, -1);
+        PreviewSelectedFile();
+        UpdateFileSelectionStatus();
+        if (g_app->activeTab != 0) ShowTab(0);
+      }
+      return 0;
+    }
+
+    case WM_NOTIFY: {
+      auto* nm = reinterpret_cast<NMHDR*>(lp);
+      if (nm->idFrom == ID_LINK_GITHUB && (nm->code == NM_CLICK || nm->code == NM_RETURN)) {
+        ShellExecuteW(nullptr, L"open", kGitHubUrl, nullptr, nullptr, SW_SHOWNORMAL);
+      }
+      return 0;
+    }
+
+    case WM_TIMER: {
+      if (wp == kTimerLiveConvert) {
+        KillTimer(hwnd, kTimerLiveConvert);
+        if (g_app->activeTab == 1) RunTextConvert(false);
+      } else if (wp == kTimerCopyResetLeft) {
+        KillTimer(hwnd, kTimerCopyResetLeft);
+        g_app->copyInFlash = false;
+        SetWindowTextW(g_app->hBtnCopyIn, SStr().copy);
+        InvalidateRect(g_app->hBtnCopyIn, nullptr, TRUE);
+      } else if (wp == kTimerCopyResetRight) {
+        KillTimer(hwnd, kTimerCopyResetRight);
+        g_app->copyOutFlash = false;
+        SetWindowTextW(g_app->hBtnCopyOut, SStr().copy);
+        InvalidateRect(g_app->hBtnCopyOut, nullptr, TRUE);
+      }
+      return 0;
+    }
+
+    case WM_APP_PROGRESS: {
+      FileJobProgress p;
+      {
+        std::lock_guard<std::mutex> lk(g_app->uiMu);
+        p = g_app->latestProg;
+      }
+      if (p.bytesTotal > 0) {
+        int permille = static_cast<int>(std::min<uint64_t>(1000, (p.bytesDone * 1000) / p.bytesTotal));
+        SendMessageW(g_app->hProgress, PBM_SETPOS, permille, 0);
+      }
+      SetWindowTextW(g_app->hLblFileStatus, p.statusText.c_str());
+      return 0;
+    }
+
+    case WM_APP_CONVERT_DONE: {
+      FileJobResult r;
+      std::vector<std::string> newOuts;
+      {
+        std::lock_guard<std::mutex> lk(g_app->uiMu);
+        r = g_app->latestResult;
+        newOuts.swap(g_app->pendingNewOutputs);
+      }
+      g_app->jobRunning.store(false);
+      if (!r.lastOutDir.empty()) g_app->lastOutDir = r.lastOutDir;
+      for (const auto& p : newOuts) {
+        g_app->recentOutputFiles.insert(ToLowerAscii(p));
+      }
+      if (!newOuts.empty()) {
+        ScanCurrentDirFiles();
+      } else {
+        InvalidateRect(g_app->hListFiles, nullptr, TRUE);
+      }
+      EnableWindow(g_app->hBtnStartFile, g_app->hasShareDir ? TRUE : FALSE);
+      EnableWindow(g_app->hBtnCancelFile, FALSE);
+      if (r.cancelled) {
+        SendMessageW(g_app->hProgress, PBM_SETPOS, 0, 0);
+      } else {
+        SendMessageW(g_app->hProgress, PBM_SETRANGE32, 0, 1001);
+        SendMessageW(g_app->hProgress, PBM_SETPOS, 1001, 0);
+        SendMessageW(g_app->hProgress, PBM_SETRANGE32, 0, 1000);
+        SendMessageW(g_app->hProgress, PBM_SETPOS, 1000, 0);
+      }
+      SetWindowTextW(g_app->hLblFileStatus, r.summary.c_str());
+      return 0;
+    }
+
+    case WM_COMMAND: {
+      int id = LOWORD(wp);
+      int code = HIWORD(wp);
+
+      if (id == ID_EDIT_IN_TEXT && code == EN_CHANGE && !g_app->updatingTextOut) {
+        if (SendMessageW(g_app->hChkLive, BM_GETCHECK, 0, 0) == BST_CHECKED) {
+          SetTimer(hwnd, kTimerLiveConvert, 180, nullptr);
+        }
+        return 0;
+      }
+
+      if (id >= ID_BTN_MRU_0 && id < ID_BTN_MRU_0 + kMruCount) {
+        int idx = id - ID_BTN_MRU_0;
+        if (static_cast<size_t>(idx) < g_app->settings.mruModes.size()) {
+          int ci = FindConfigIndex(g_app->settings.mruModes[idx]);
+          if (ci >= 0) {
+            SendMessageW(g_app->hCbConfig, CB_SETCURSEL, ci, 0);
+            SyncSelectorsFromConfig();
+            if (g_app->activeTab == 1 && SendMessageW(g_app->hChkLive, BM_GETCHECK, 0, 0) == BST_CHECKED) {
+              RunTextConvert(false);
+            }
+          }
+        }
+        return 0;
+      }
+
+      switch (id) {
+        case ID_TAB_FILES: ShowTab(0); break;
+        case ID_TAB_TEXT: ShowTab(1); break;
+        case ID_CB_UI_LANG:
+          if (code == CBN_SELCHANGE) {
+            int sel = std::clamp<int>(static_cast<int>(SendMessageW(g_app->hCbUiLang, CB_GETCURSEL, 0, 0)), 0, 2);
+            g_app->settings.uiLang = static_cast<UiLang>(sel);
+            SaveGuiSettings(g_app->settings);
+            ApplyUiLanguage();
+          }
+          break;
+        case ID_BTN_SETTINGS: ShowSettingsDialog(); break;
+        case ID_BTN_HELP: ShowHelpDialog(); break;
+
+        case ID_CB_SRC:
+        case ID_CB_DST:
+          if (code == CBN_SELCHANGE) {
+            SelectConfigFromSelectors();
+            if (g_app->activeTab == 1 && SendMessageW(g_app->hChkLive, BM_GETCHECK, 0, 0) == BST_CHECKED) {
+              RunTextConvert(false);
+            }
+          }
+          break;
+        case ID_BTN_SWAP_LANG: {
+          int si = CurrentSrcLangIdx();
+          int di = CurrentDstLangIdx();
+          if (HasConfigForPair(kLangCodes[di], kLangCodes[si])) {
+            g_app->syncingMode = true;
+            PopulateSourceCombo(di);
+            PopulateTargetCombo(di, si);
+            g_app->syncingMode = false;
+            SelectConfigFromSelectors();
+            if (g_app->activeTab == 1 && SendMessageW(g_app->hChkLive, BM_GETCHECK, 0, 0) == BST_CHECKED) {
+              RunTextConvert(false);
+            }
+          }
+          break;
+        }
+        case ID_CHK_PHRASES:
+        case ID_CHK_JIEBA:
+          SelectConfigFromSelectors();
+          if (g_app->activeTab == 1 && SendMessageW(g_app->hChkLive, BM_GETCHECK, 0, 0) == BST_CHECKED) {
+            RunTextConvert(false);
+          }
+          break;
+        case ID_CB_CONFIG:
+          if (code == CBN_SELCHANGE) {
+            SyncSelectorsFromConfig();
+            if (g_app->activeTab == 1 && SendMessageW(g_app->hChkLive, BM_GETCHECK, 0, 0) == BST_CHECKED) {
+              RunTextConvert(false);
+            }
+          }
+          break;
+
+        // File Tab
+        case ID_BTN_ADD_FILES: {
+          wchar_t buf[32768] = {};
+          OPENFILENAMEW ofn{};
+          ofn.lStructSize = sizeof(ofn);
+          ofn.hwndOwner = hwnd;
+          ofn.lpstrFilter = L"Text Files (*.txt;*.text;*.log;*.md;*.srt)\0*.txt;*.text;*.log;*.md;*.srt\0All Files (*.*)\0*.*\0";
+          ofn.lpstrFile = buf;
+          ofn.nMaxFile = 32768;
+          ofn.Flags = OFN_ALLOWMULTISELECT | OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_HIDEREADONLY;
+          if (GetOpenFileNameW(&ofn)) {
+            std::vector<std::string> picked;
+            std::wstring first = buf;
+            const wchar_t* p = buf + first.size() + 1;
+            if (*p == L'\0') {
+              picked.push_back(WideToUtf8(first));
+            } else {
+              while (*p) {
+                std::wstring f = p;
+                picked.push_back(WideToUtf8(first + L"\\" + f));
+                p += f.size() + 1;
+              }
+            }
+            if (!picked.empty()) {
+              std::string pickDir = DirNameUtf8(picked[0]);
+              if (!pickDir.empty()) g_app->currentDir = pickDir;
+              g_app->droppedBatchFiles = std::move(picked);
+              ScanCurrentDirFiles();
+              SendMessageW(g_app->hListFiles, LB_SETSEL, FALSE, -1);
+              PreviewSelectedFile();
+              UpdateFileSelectionStatus();
+            }
+          }
+          break;
+        }
+        case ID_BTN_CLEAR_FILES:
+          g_app->droppedBatchFiles.clear();
+          g_app->hasUserDroppedFiles = false;
+          SendMessageW(g_app->hListFiles, LB_SETSEL, FALSE, -1);
+          PreviewSelectedFile();
+          UpdateFileSelectionStatus();
+          break;
+        case ID_BTN_REFRESH_FILES:
+          g_app->droppedBatchFiles.clear();
+          g_app->hasUserDroppedFiles = false;
+          g_app->recentOutputFiles.clear();
+          ScanCurrentDirFiles();
+          break;
+        case ID_LIST_FILES:
+          if (code == LBN_SELCHANGE) {
+            g_app->droppedBatchFiles.clear();
+            PreviewSelectedFile();
+            UpdateFileSelectionStatus();
+          }
+          break;
+        case ID_CB_IN_ENC:
+          if (code == CBN_SELCHANGE) PreviewSelectedFile();
+          break;
+        case ID_BTN_START_FILE:
+          StartFileConversionJob();
+          break;
+        case ID_BTN_CANCEL_FILE:
+          g_app->cancelFlag.store(true);
+          EnableWindow(g_app->hBtnCancelFile, FALSE);
+          SetWindowTextW(g_app->hLblFileStatus, SStr().cancelling);
+          break;
+        case ID_CHK_WRITE_LOG_MAIN:
+          g_app->settings.writeLog = (SendMessageW(g_app->hChkWriteLogMain, BM_GETCHECK, 0, 0) == BST_CHECKED);
+          SaveGuiSettings(g_app->settings);
+          break;
+        case ID_BTN_OPEN_DIR: {
+          std::wstring dir = g_app->lastOutDir;
+          if (dir.empty() && !g_app->currentDir.empty()) dir = Utf8ToWide(g_app->currentDir);
+          if (dir.empty() && !g_app->exeDir.empty()) dir = Utf8ToWide(g_app->exeDir);
+          if (!dir.empty()) ShellExecuteW(nullptr, L"open", dir.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+          break;
+        }
+
+        // Text Tab
+        case ID_BTN_PASTE_IN: {
+          TryPastePlainTextChecked(g_app->hEditInText, hwnd);
+          break;
+        }
+        case ID_BTN_COPY_IN:
+          CopyTextToClipboard(Utf8ToWide(ReadRichEditUtf8(g_app->hEditInText)));
+          g_app->copyInFlash = true;
+          SetWindowTextW(g_app->hBtnCopyIn, SStr().copied);
+          InvalidateRect(g_app->hBtnCopyIn, nullptr, TRUE);
+          SetTimer(hwnd, kTimerCopyResetLeft, 1200, nullptr);
+          break;
+        case ID_BTN_CLEAR_IN:
+          g_app->updatingTextOut = true;
+          g_app->outCandidates.clear();
+          SetRichEditPlainText(g_app->hEditInText, L"");
+          SetRichEditPlainText(g_app->hEditOutText, L"");
+          if (g_app->hEditSegView && IsWindowVisible(g_app->hEditSegView)) {
+            SetRichEditPlainText(g_app->hEditSegView, L"");
+          }
+          g_app->updatingTextOut = false;
+          SetWindowTextW(g_app->hLblTextStatus, SStr().textCleared);
+          break;
+        case ID_BTN_COPY_OUT:
+          CopyTextToClipboard(Utf8ToWide(ReadRichEditUtf8(g_app->hEditOutText)));
+          g_app->copyOutFlash = true;
+          SetWindowTextW(g_app->hBtnCopyOut, SStr().copied);
+          InvalidateRect(g_app->hBtnCopyOut, nullptr, TRUE);
+          SetTimer(hwnd, kTimerCopyResetRight, 1200, nullptr);
+          break;
+        case ID_BTN_SWAP_TEXT: {
+          std::wstring outText = Utf8ToWide(ReadRichEditUtf8(g_app->hEditOutText));
+          g_app->updatingTextOut = true;
+          SetRichEditPlainText(g_app->hEditInText, outText);
+          g_app->updatingTextOut = false;
+          SendMessageW(hwnd, WM_COMMAND, ID_BTN_SWAP_LANG, 0);
+          RunTextConvert(true);
+          break;
+        }
+        case ID_CHK_LIVE:
+          if (SendMessageW(g_app->hChkLive, BM_GETCHECK, 0, 0) == BST_CHECKED) {
+            if (GetWindowTextLengthW(g_app->hEditInText) > 0) {
+              RunTextConvert(false);
+            }
+          }
+          break;
+        case ID_BTN_CONVERT_NOW:
+          RunTextConvert(true);
+          break;
+        case ID_CHK_DIFF:
+          RunTextConvert(false);
+          break;
+        case ID_CHK_SEG_VIEW: {
+          RECT rc; GetClientRect(hwnd, &rc);
+          LayoutControls(rc.right, rc.bottom);
+          ShowTab(g_app->activeTab);
+          if (SendMessageW(g_app->hChkSegView, BM_GETCHECK, 0, 0) == BST_CHECKED) {
+            std::string cur = ReadRichEditUtf8(g_app->hEditInText);
+            if (!cur.empty()) {
+              if (cur.size() > kSegViewMaxBytes) {
+                const wchar_t* msg = (g_app->settings.uiLang == UiLang::En)
+                                         ? L"(Text exceeds 200 KB; segmentation view skipped.)"
+                                         : (g_app->settings.uiLang == UiLang::ZhCn
+                                                ? L"（文字超过 200 KB，已略过分词查看。）"
+                                                : L"（文字超過 200 KB，已略過分詞檢視。）");
+                SetRichEditPlainText(g_app->hEditSegView, msg);
+              } else {
+                RunTextConvert(false);
+              }
+            }
+          }
+          break;
+        }
+        case ID_CHK_CANDIDATES:
+          if (GetWindowTextLengthW(g_app->hEditInText) > 0) {
+            RunTextConvert(true);
+          } else {
+            g_app->outCandidates.clear();
+          }
+          break;
+      }
+      return 0;
+    }
+
+    case WM_CLOSE:
+      if (g_app->jobRunning.load()) g_app->cancelFlag.store(true);
+      DestroyWindow(hwnd);
+      return 0;
+
+    case WM_DESTROY:
+      if (g_app->worker.joinable()) g_app->worker.join();
+      PostQuitMessage(0);
+      return 0;
+  }
+  return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+}  // namespace
+
+int RunGuiApp(HINSTANCE hInstance) {
+  CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+  INITCOMMONCONTROLSEX icc{sizeof(icc), ICC_PROGRESS_CLASS | ICC_LINK_CLASS | ICC_STANDARD_CLASSES};
+  InitCommonControlsEx(&icc);
+
+  AppState state;
+  g_app = &state;
+  state.hInst = hInstance;
+  state.exeDir = GetExeDirUtf8();
+  state.currentDir = state.exeDir;
+  if (!state.exeDir.empty()) {
+    state.searchDirs.push_back(state.exeDir + "\\..\\share\\opencc");
+    state.searchDirs.push_back(state.exeDir + "\\share\\opencc");
+    state.searchDirs.push_back(state.exeDir);
+  }
+
+  HMODULE hRich = LoadLibraryW(L"Msftedit.dll");
+  if (hRich) {
+    state.richEditClass = L"RICHEDIT50W";
+  } else {
+    LoadLibraryW(L"Riched20.dll");
+    state.richEditClass = L"RichEdit20W";
+  }
+
+  HDC scr = GetDC(nullptr);
+  if (scr) {
+    state.dpi = GetDeviceCaps(scr, LOGPIXELSX);
+    ReleaseDC(nullptr, scr);
+  }
+  if (state.dpi <= 0) state.dpi = 96;
+
+  LoadGuiSettings(state.settings);
+  ScanConfigs();
+  state.openccVersionLabel = ProbeOpenccVersionReadOnly(state.exeDir, state.searchDirs);
+
+  state.brBgFiles = CreateSolidBrush(kThemeFiles.bg);
+  state.brBgText = CreateSolidBrush(kThemeText.bg);
+  state.brPanel = CreateSolidBrush(kThemeFiles.panel);
+
+  auto mkFont = [&](int pt, int weight, const wchar_t* face) {
+    return CreateFontW(-MulDiv(pt, state.dpi, 72), 0, 0, 0, weight, FALSE, FALSE, FALSE,
+                       DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                       CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, face);
+  };
+  state.fontUi = mkFont(11, FW_NORMAL, L"Microsoft JhengHei UI");
+  state.fontBold = mkFont(11, FW_BOLD, L"Microsoft JhengHei UI");
+  state.fontTitle = mkFont(15, FW_BOLD, L"Microsoft JhengHei UI");
+  state.fontSmall = mkFont(10, FW_NORMAL, L"Microsoft JhengHei UI");
+  state.fontMono = mkFont(11, FW_NORMAL, L"Consolas");
+
+  state.hIconBig = static_cast<HICON>(LoadImageW(hInstance, MAKEINTRESOURCEW(IDI_APPICON),
+                                                 IMAGE_ICON, 48, 48, LR_DEFAULTCOLOR));
+  state.hIconSmall = static_cast<HICON>(LoadImageW(hInstance, MAKEINTRESOURCEW(IDI_APPICON),
+                                                   IMAGE_ICON, 16, 16, LR_DEFAULTCOLOR));
+  state.hIcon32 = static_cast<HICON>(LoadImageW(hInstance, MAKEINTRESOURCEW(IDI_APPICON),
+                                                IMAGE_ICON, 32, 32, LR_DEFAULTCOLOR));
+  state.hIcon48 = static_cast<HICON>(LoadImageW(hInstance, MAKEINTRESOURCEW(IDI_APPICON),
+                                                IMAGE_ICON, 48, 48, LR_DEFAULTCOLOR));
+
+  WNDCLASSEXW wc{};
+  wc.cbSize = sizeof(wc);
+  wc.lpfnWndProc = MainWndProc;
+  wc.hInstance = hInstance;
+  wc.hIcon = state.hIconBig;
+  wc.hIconSm = state.hIconSmall;
+  wc.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));
+  wc.hbrBackground = state.brBgFiles;
+  wc.lpszClassName = L"OpenCCPlus_MainWnd";
+  RegisterClassExW(&wc);
+
+  int winW = S(1140), winH = S(760);
+  int sx = (GetSystemMetrics(SM_CXSCREEN) - winW) / 2;
+  int sy = (GetSystemMetrics(SM_CYSCREEN) - winH) / 2;
+  std::wstring title = std::wstring(L"OpenCC Plus v") + kAppVerW;
+  HWND hwnd = CreateWindowExW(0, wc.lpszClassName, title.c_str(),
+                              WS_OVERLAPPEDWINDOW, sx, sy, winW, winH,
+                              nullptr, nullptr, hInstance, nullptr);
+  if (!hwnd) {
+    CoUninitialize();
+    return 1;
+  }
+  ShowWindow(hwnd, SW_SHOW);
+  UpdateWindow(hwnd);
+
+  MSG msg{};
+  while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+    TranslateMessage(&msg);
+    DispatchMessageW(&msg);
+  }
+
+  DeleteObject(state.fontUi);
+  DeleteObject(state.fontBold);
+  DeleteObject(state.fontTitle);
+  DeleteObject(state.fontSmall);
+  DeleteObject(state.fontMono);
+  DeleteObject(state.brBgFiles);
+  DeleteObject(state.brBgText);
+  DeleteObject(state.brPanel);
+  if (state.hIconBig) DestroyIcon(state.hIconBig);
+  if (state.hIconSmall) DestroyIcon(state.hIconSmall);
+  if (state.hIcon32) DestroyIcon(state.hIcon32);
+  if (state.hIcon48) DestroyIcon(state.hIcon48);
+  g_app = nullptr;
+  CoUninitialize();
+  return static_cast<int>(msg.wParam);
+}
+
+}  // namespace opencc_plus
+
+#endif  // _WIN32

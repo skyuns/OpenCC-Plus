@@ -1,0 +1,565 @@
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <iostream>
+#include <string>
+#include <vector>
+
+#include "config_engine.hpp"
+#include "encoding.hpp"
+#include "platform_io.hpp"
+#include "rapidjson/prettywriter.h"
+#include "rapidjson/stringbuffer.h"
+#include "rapidjson/writer.h"
+#include "stream_engine.hpp"
+
+#ifdef _WIN32
+#include "gui_win32.hpp"
+#endif
+
+namespace {
+
+constexpr const char* kAppVersion = "0.0.5.0";
+
+enum class OutputMode { Convert, Segmentation, Inspect, Ambiguities };
+
+void PrintUsage(const char* prog) {
+  std::cerr
+      << "OpenCC Plus v" << kAppVersion << "\n"
+      << "Usage: " << prog << " [options]\n"
+      << "  -c, --config <file>                  Configuration file (e.g. tw2sp_jieba.json)\n"
+      << "  -i, --input <file>                   Input file (default: stdin)\n"
+      << "  -o, --output <file>                  Output file (default: stdout)\n"
+      << "  --path <dir>                         Additional search path for configs/dicts\n"
+      << "  --in-place                           Allow overwriting input file safely\n"
+      << "  --from-encoding <enc>                utf8|auto|utf16le|utf16be|big5|gbk|gb18030|shift_jis|euc-jp|iso-2022-jp\n"
+      << "  --to-encoding <enc>                  same|utf8|utf16le|utf16be|big5|gbk|gb18030|shift_jis|euc-jp|iso-2022-jp\n"
+      << "  -j, --threads <N>                    Worker threads (default: auto)\n"
+      << "  --chunk-kb <KB>                      Target chunk size in KB (default: 512)\n"
+      << "  --include-tofu-risk-dictionaries     Include dictionaries with may_output_tofu\n"
+      << "  --segmentation                       Output segmentation result as JSON per line\n"
+      << "  --inspect                            Output full per-stage inspection JSON per line\n"
+      << "  --ambiguities                        Output ambiguity JSONL stream (def/lit/amb/end)\n"
+      << "  --measured_result <file>             Write timing measurement JSON to <file>\n"
+      << "  --noflush <bool>                     Accepted for official CLI compatibility\n"
+      << "  --measure                            Print load/convert timing to stderr\n"
+      << "  --version                            Display version information and exit\n"
+      << "  -h, --help                           Show this help message\n";
+}
+
+bool ReadLineBinary(FILE* fp, std::string& line) {
+  line.clear();
+  int ch = 0;
+  while ((ch = std::fgetc(fp)) != EOF) {
+    if (ch == '\n') return true;
+    line.push_back(static_cast<char>(ch));
+  }
+  return !line.empty();
+}
+
+std::string SerializeSegmentationJson(const std::string& input,
+                                      const std::vector<std::string>& segments) {
+  rapidjson::StringBuffer buf;
+  rapidjson::Writer<rapidjson::StringBuffer> w(buf);
+  w.StartObject();
+  w.Key("input");
+  w.String(input.data(), static_cast<rapidjson::SizeType>(input.size()));
+  w.Key("segments");
+  w.StartArray();
+  for (const auto& s : segments) {
+    w.String(s.data(), static_cast<rapidjson::SizeType>(s.size()));
+  }
+  w.EndArray();
+  w.EndObject();
+  return std::string(buf.GetString(), buf.GetSize());
+}
+
+std::string SerializeInspectJson(const opencc_plus::InspectResult& r) {
+  rapidjson::StringBuffer buf;
+  rapidjson::Writer<rapidjson::StringBuffer> w(buf);
+  auto writeStages = [&](const std::vector<std::vector<std::string>>& stages) {
+    w.Key("stages");
+    w.StartArray();
+    for (size_t i = 0; i < stages.size(); ++i) {
+      w.StartObject();
+      w.Key("index");
+      w.Uint64(i + 1);
+      w.Key("segments");
+      w.StartArray();
+      for (const auto& s : stages[i]) w.String(s.data(), static_cast<rapidjson::SizeType>(s.size()));
+      w.EndArray();
+      w.EndObject();
+    }
+    w.EndArray();
+  };
+  auto writeStrArr = [&](const char* key, const std::vector<std::string>& arr) {
+    w.Key(key);
+    w.StartArray();
+    for (const auto& s : arr) w.String(s.data(), static_cast<rapidjson::SizeType>(s.size()));
+    w.EndArray();
+  };
+
+  w.StartObject();
+  w.Key("input");
+  w.String(r.input.data(), static_cast<rapidjson::SizeType>(r.input.size()));
+  if (!r.normStages.empty()) {
+    writeStrArr("segments", {});
+    writeStages({});
+    w.Key("pipelineStages");
+    w.StartArray();
+    // Stage 0: normalization
+    w.StartObject();
+    w.Key("input");
+    w.String(r.input.data(), static_cast<rapidjson::SizeType>(r.input.size()));
+    writeStrArr("segments", {r.input});
+    writeStages(r.normStages);
+    w.Key("pipelineStages"); w.StartArray(); w.EndArray();
+    w.Key("output");
+    w.String(r.normOutput.data(), static_cast<rapidjson::SizeType>(r.normOutput.size()));
+    w.EndObject();
+    // Stage 1: main converter
+    w.StartObject();
+    w.Key("input");
+    w.String(r.normOutput.data(), static_cast<rapidjson::SizeType>(r.normOutput.size()));
+    writeStrArr("segments", r.segments);
+    writeStages(r.stages);
+    w.Key("pipelineStages"); w.StartArray(); w.EndArray();
+    w.Key("output");
+    w.String(r.output.data(), static_cast<rapidjson::SizeType>(r.output.size()));
+    w.EndObject();
+    w.EndArray();
+  } else {
+    writeStrArr("segments", r.segments);
+    writeStages(r.stages);
+    w.Key("pipelineStages"); w.StartArray(); w.EndArray();
+  }
+  w.Key("output");
+  w.String(r.output.data(), static_cast<rapidjson::SizeType>(r.output.size()));
+  w.EndObject();
+  return std::string(buf.GetString(), buf.GetSize());
+}
+
+void WriteMeasuredResultJson(const std::string& path,
+                             double loadMs,
+                             double convertMs,
+                             double writeMs,
+                             double totalMs,
+                             uint64_t inputBytes,
+                             uint64_t outputBytes,
+                             bool lineByLine,
+                             OutputMode mode) {
+  rapidjson::StringBuffer buf;
+  rapidjson::PrettyWriter<rapidjson::StringBuffer> w(buf);
+  w.StartObject();
+  w.Key("load_ms");
+  w.Double(loadMs);
+  w.Key("convert_ms");
+  w.Double(convertMs);
+  w.Key("write_ms");
+  w.Double(writeMs);
+  w.Key("total_ms");
+  w.Double(totalMs);
+  w.Key("input_bytes");
+  w.Uint64(inputBytes);
+  w.Key("output_bytes");
+  w.Uint64(outputBytes);
+  w.Key("line_by_line");
+  w.Bool(lineByLine);
+  w.Key("mode");
+  const char* m = "convert";
+  if (mode == OutputMode::Segmentation) m = "segmentation";
+  else if (mode == OutputMode::Inspect) m = "inspect";
+  else if (mode == OutputMode::Ambiguities) m = "ambiguities";
+  w.String(m);
+  w.EndObject();
+
+  FILE* fp = opencc_plus::OpenFileUtf8(path, "wb");
+  if (!fp) {
+    throw std::runtime_error("Cannot write --measured_result file: " + path);
+  }
+  std::fwrite(buf.GetString(), 1, buf.GetSize(), fp);
+  std::fputc('\n', fp);
+  std::fclose(fp);
+}
+
+size_t WriteAmbiguitiesJsonl(const opencc_plus::AmbiguityResult& res, FILE* fout) {
+  rapidjson::StringBuffer buf;
+  size_t bytesWritten = 0;
+  auto flush = [&]() {
+    std::fwrite(buf.GetString(), 1, buf.GetSize(), fout);
+    std::fputc('\n', fout);
+    bytesWritten += buf.GetSize() + 1;
+    buf.Clear();
+  };
+
+  for (const std::string& src : res.sources) {
+    rapidjson::Writer<rapidjson::StringBuffer> w(buf);
+    w.StartObject();
+    w.Key("def");
+    w.String(src.data(), static_cast<rapidjson::SizeType>(src.size()));
+    w.EndObject();
+    flush();
+  }
+
+  size_t consumed = 0;
+  auto writeLit = [&](size_t until) {
+    if (until > consumed) {
+      rapidjson::Writer<rapidjson::StringBuffer> w(buf);
+      w.StartObject();
+      w.Key("lit");
+      w.String(res.output.data() + consumed, static_cast<rapidjson::SizeType>(until - consumed));
+      w.EndObject();
+      flush();
+    }
+  };
+
+  for (const auto& sp : res.ambiguities) {
+    writeLit(sp.outputOffset);
+    rapidjson::Writer<rapidjson::StringBuffer> w(buf);
+    w.StartObject();
+    w.Key("amb");
+    w.StartObject();
+    w.Key("t");
+    w.String(res.output.data() + sp.outputOffset, static_cast<rapidjson::SizeType>(sp.outputLength));
+    w.Key("s");
+    w.Uint64(sp.sourceIndex);
+    w.EndObject();
+    w.EndObject();
+    flush();
+    consumed = sp.outputOffset + sp.outputLength;
+  }
+  writeLit(res.output.size());
+
+  rapidjson::Writer<rapidjson::StringBuffer> w(buf);
+  w.StartObject();
+  w.Key("end");
+  w.StartObject();
+  w.Key("output_bytes");
+  w.Uint64(res.output.size());
+  w.Key("ambiguities");
+  w.Uint64(res.ambiguities.size());
+  w.Key("sources");
+  w.Uint64(res.sources.size());
+  w.EndObject();
+  w.EndObject();
+  flush();
+  return bytesWritten;
+}
+
+#ifdef _WIN32
+void AttachParentConsoleIfNeeded() {
+  HANDLE hOut = GetStdHandle(STD_OUTPUT_HANDLE);
+  HANDLE hErr = GetStdHandle(STD_ERROR_HANDLE);
+  DWORD outType = (hOut && hOut != INVALID_HANDLE_VALUE) ? GetFileType(hOut) : FILE_TYPE_UNKNOWN;
+  DWORD errType = (hErr && hErr != INVALID_HANDLE_VALUE) ? GetFileType(hErr) : FILE_TYPE_UNKNOWN;
+  if (outType == FILE_TYPE_UNKNOWN && errType == FILE_TYPE_UNKNOWN) {
+    if (AttachConsole(ATTACH_PARENT_PROCESS)) {
+      FILE* f = nullptr;
+      freopen_s(&f, "CONOUT$", "w", stdout);
+      freopen_s(&f, "CONOUT$", "w", stderr);
+      freopen_s(&f, "CONIN$", "r", stdin);
+    }
+  }
+}
+#endif
+
+}  // namespace
+
+int main(int argc, char* argv[]) {
+  auto args = opencc_plus::GetCliArgsUtf8(argc, argv);
+
+#ifdef _WIN32
+  // Double-click (no CLI arguments) launches the dual-tab GUI directly.
+  if (args.size() <= 1) {
+    return opencc_plus::RunGuiApp(GetModuleHandleW(nullptr));
+  }
+  AttachParentConsoleIfNeeded();
+#endif
+
+  opencc_plus::SetBinaryStdio();
+
+  std::string configArg;
+  std::string inputPath;
+  std::string outputPath;
+  std::string measuredResultPath;
+  std::vector<std::string> extraPaths;
+  opencc_plus::ConfigOptions cfgOpts;
+  opencc_plus::StreamOptions streamOpts;
+  opencc_plus::TextEncoding fromEnc = opencc_plus::TextEncoding::Utf8;
+  opencc_plus::TextEncoding toEnc = opencc_plus::TextEncoding::Same;
+  OutputMode outputMode = OutputMode::Convert;
+  bool inPlace = false;
+  bool measure = false;
+  bool fromEncExplicit = false;
+  int modeFlags = 0;
+
+  for (size_t i = 1; i < args.size(); ++i) {
+    const std::string& arg = args[i];
+    if ((arg == "-c" || arg == "--config") && i + 1 < args.size()) {
+      configArg = args[++i];
+    } else if ((arg == "-i" || arg == "--input") && i + 1 < args.size()) {
+      inputPath = args[++i];
+    } else if ((arg == "-o" || arg == "--output") && i + 1 < args.size()) {
+      outputPath = args[++i];
+    } else if (arg == "--path" && i + 1 < args.size()) {
+      extraPaths.push_back(args[++i]);
+    } else if (arg == "--in-place") {
+      inPlace = true;
+    } else if ((arg == "--from-encoding" || arg == "--encoding") && i + 1 < args.size()) {
+      if (!opencc_plus::ParseEncodingName(args[++i], fromEnc)) {
+        std::cerr << "Unknown encoding: " << args[i] << "\n";
+        return 2;
+      }
+      fromEncExplicit = true;
+    } else if (arg == "--to-encoding" && i + 1 < args.size()) {
+      if (!opencc_plus::ParseEncodingName(args[++i], toEnc)) {
+        std::cerr << "Unknown encoding: " << args[i] << "\n";
+        return 2;
+      }
+    } else if ((arg == "-j" || arg == "--threads") && i + 1 < args.size()) {
+      streamOpts.numThreads = static_cast<size_t>(std::strtoul(args[++i].c_str(), nullptr, 10));
+    } else if (arg == "--chunk-kb" && i + 1 < args.size()) {
+      streamOpts.chunkTargetBytes = static_cast<size_t>(std::strtoul(args[++i].c_str(), nullptr, 10)) * 1024;
+    } else if (arg == "--include-tofu-risk-dictionaries") {
+      cfgOpts.includeTofuRiskDictionaries = true;
+    } else if (arg == "--segmentation") {
+      outputMode = OutputMode::Segmentation;
+      ++modeFlags;
+    } else if (arg == "--inspect") {
+      outputMode = OutputMode::Inspect;
+      ++modeFlags;
+    } else if (arg == "--ambiguities") {
+      outputMode = OutputMode::Ambiguities;
+      ++modeFlags;
+    } else if (arg == "--measured_result" && i + 1 < args.size()) {
+      measuredResultPath = args[++i];
+    } else if (arg == "--noflush" && i + 1 < args.size()) {
+      ++i;  // accepted for official CLI compatibility
+    } else if (arg == "--measure") {
+      measure = true;
+    } else if (arg == "--version") {
+      std::cout << "OpenCC Plus " << kAppVersion << "\n";
+      return 0;
+    } else if (arg == "-h" || arg == "--help") {
+      PrintUsage(args.empty() ? "opencc-plus" : args[0].c_str());
+      return 0;
+    } else {
+      std::cerr << "Unknown or incomplete argument: " << arg << "\n";
+      PrintUsage(args.empty() ? "opencc-plus" : args[0].c_str());
+      return 2;
+    }
+  }
+
+  if (modeFlags > 1) {
+    std::cerr << "error: --segmentation, --inspect and --ambiguities are mutually exclusive.\n";
+    return 2;
+  }
+
+  if (configArg.empty()) {
+    configArg = "s2t.json";
+  }
+
+  try {
+    auto t0 = std::chrono::steady_clock::now();
+
+    std::vector<std::string> searchDirs = extraPaths;
+    std::string exeDir = opencc_plus::GetExeDirUtf8();
+    if (!exeDir.empty()) {
+      searchDirs.push_back(exeDir + "/../share/opencc");
+      searchDirs.push_back(exeDir + "/share/opencc");
+      searchDirs.push_back(exeDir);
+    }
+
+    bool usedVirtual = false;
+    std::string cfgPath = opencc_plus::ConverterEngine::ResolveConfigWithVirtualFallback(
+        configArg, searchDirs, cfgOpts, &usedVirtual);
+    if (measure && usedVirtual) {
+      std::fprintf(stderr, "info: using built-in virtual jieba config for %s (base=%s)\n",
+                   configArg.c_str(), cfgPath.c_str());
+    }
+    auto engine = opencc_plus::ConverterEngine::LoadFromFile(cfgPath, searchDirs, cfgOpts);
+
+    auto t1 = std::chrono::steady_clock::now();
+
+    bool sameFile = !inputPath.empty() && !outputPath.empty() &&
+                    opencc_plus::PathsMatch(inputPath, outputPath);
+    if (sameFile && !inPlace) {
+      std::cerr << "Input and output refer to the same file; pass --in-place to overwrite.\n";
+      return 1;
+    }
+
+    FILE* fin = stdin;
+    if (!inputPath.empty()) {
+      fin = opencc_plus::OpenFileUtf8(inputPath, "rb");
+      if (!fin) {
+        std::cerr << "Cannot open input file: " << inputPath << "\n";
+        return 1;
+      }
+    }
+
+    std::string tempOutPath;
+    FILE* fout = stdout;
+    if (!outputPath.empty()) {
+      if (sameFile) {
+        tempOutPath = outputPath + ".opencc_plus_tmp";
+        fout = opencc_plus::OpenFileUtf8(tempOutPath, "wb");
+      } else {
+        fout = opencc_plus::OpenFileUtf8(outputPath, "wb");
+      }
+      if (!fout) {
+        if (fin != stdin) std::fclose(fin);
+        std::cerr << "Cannot open output file: " << outputPath << "\n";
+        return 1;
+      }
+    }
+
+    opencc_plus::StreamStats stats;
+    bool lineByLine = (outputMode != OutputMode::Convert);
+
+    if (outputMode == OutputMode::Ambiguities) {
+      opencc_plus::WorkerScratch scratch;
+      std::string allIn;
+      char rbuf[65536];
+      size_t got = 0;
+      while ((got = std::fread(rbuf, 1, sizeof(rbuf), fin)) > 0) {
+        allIn.append(rbuf, got);
+      }
+      stats.inputBytes = allIn.size();
+      auto tc0 = std::chrono::steady_clock::now();
+      auto res = engine->ConvertWithAmbiguities(allIn, scratch, false);
+      auto tc1 = std::chrono::steady_clock::now();
+      stats.convertMs = std::chrono::duration<double, std::milli>(tc1 - tc0).count();
+      auto tw0 = std::chrono::steady_clock::now();
+      stats.outputBytes = WriteAmbiguitiesJsonl(res, fout);
+      auto tw1 = std::chrono::steady_clock::now();
+      stats.writeMs = std::chrono::duration<double, std::milli>(tw1 - tw0).count();
+    } else if (outputMode == OutputMode::Segmentation || outputMode == OutputMode::Inspect) {
+      opencc_plus::WorkerScratch scratch;
+      std::vector<std::string> segs;
+      std::string line;
+      bool first = true;
+      while (ReadLineBinary(fin, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        stats.inputBytes += line.size();
+        if (!first) std::fputc('\n', fout);
+        else first = false;
+
+        auto tc0 = std::chrono::steady_clock::now();
+        std::string json;
+        if (outputMode == OutputMode::Segmentation) {
+          engine->Segment(line, segs, scratch);
+          json = SerializeSegmentationJson(line, segs);
+        } else {
+          auto res = engine->Inspect(line, scratch);
+          json = SerializeInspectJson(res);
+        }
+        auto tc1 = std::chrono::steady_clock::now();
+        stats.convertMs += std::chrono::duration<double, std::milli>(tc1 - tc0).count();
+
+        auto tw0 = std::chrono::steady_clock::now();
+        std::fwrite(json.data(), 1, json.size(), fout);
+        auto tw1 = std::chrono::steady_clock::now();
+        stats.writeMs += std::chrono::duration<double, std::milli>(tw1 - tw0).count();
+        stats.outputBytes += json.size();
+      }
+    } else if (!inputPath.empty() && (fromEncExplicit || toEnc != opencc_plus::TextEncoding::Same)) {
+      uint8_t sample[65536];
+      size_t got = std::fread(sample, 1, sizeof(sample), fin);
+      std::fseek(fin, 0, SEEK_SET);
+      opencc_plus::DetectedEncoding det{};
+      if (fromEnc == opencc_plus::TextEncoding::Auto) {
+        det = opencc_plus::DetectEncoding(sample, got);
+      } else {
+        det.encoding = fromEnc;
+        if (fromEnc == opencc_plus::TextEncoding::Utf8 && got >= 3 &&
+            sample[0] == 0xEF && sample[1] == 0xBB && sample[2] == 0xBF) {
+          det.hasBom = true;
+          det.bomBytes = 3;
+        } else if (fromEnc == opencc_plus::TextEncoding::Utf16Le && got >= 2 &&
+                   sample[0] == 0xFF && sample[1] == 0xFE) {
+          det.hasBom = true;
+          det.bomBytes = 2;
+        } else if (fromEnc == opencc_plus::TextEncoding::Utf16Be && got >= 2 &&
+                   sample[0] == 0xFE && sample[1] == 0xFF) {
+          det.hasBom = true;
+          det.bomBytes = 2;
+        }
+      }
+      if (measure && fromEnc == opencc_plus::TextEncoding::Auto) {
+        std::fprintf(stderr, "detected_encoding=%s bom=%s\n",
+                     opencc_plus::EncodingName(det.encoding), det.hasBom ? "yes" : "no");
+      }
+      opencc_plus::TextEncoding effectiveOut =
+          (toEnc == opencc_plus::TextEncoding::Same) ? det.encoding : toEnc;
+      bool needTranscodeIn = (det.encoding != opencc_plus::TextEncoding::Utf8);
+      bool needTranscodeOut = (effectiveOut != opencc_plus::TextEncoding::Utf8);
+
+      FILE* convIn = fin;
+      FILE* tmpIn = nullptr;
+      if (needTranscodeIn) {
+        tmpIn = opencc_plus::OpenTempFilePortable();
+        if (!tmpIn) throw std::runtime_error("Cannot create temporary input buffer");
+        opencc_plus::TranscodeFileToUtf8(fin, det.encoding, det.bomBytes, tmpIn);
+        std::fseek(tmpIn, 0, SEEK_SET);
+        convIn = tmpIn;
+      }
+
+      FILE* convOut = fout;
+      FILE* tmpOut = nullptr;
+      if (needTranscodeOut) {
+        tmpOut = opencc_plus::OpenTempFilePortable();
+        if (!tmpOut) {
+          if (tmpIn) std::fclose(tmpIn);
+          throw std::runtime_error("Cannot create temporary output buffer");
+        }
+        convOut = tmpOut;
+      }
+
+      stats = opencc_plus::ConvertStreamParallel(*engine, convIn, convOut, streamOpts);
+
+      if (needTranscodeOut) {
+        std::fflush(tmpOut);
+        std::fseek(tmpOut, 0, SEEK_SET);
+        bool writeBom = (toEnc == opencc_plus::TextEncoding::Same) ? det.hasBom
+                        : (effectiveOut == opencc_plus::TextEncoding::Utf16Le ||
+                           effectiveOut == opencc_plus::TextEncoding::Utf16Be);
+        opencc_plus::TranscodeFileFromUtf8(tmpOut, effectiveOut, writeBom, fout);
+        std::fclose(tmpOut);
+      }
+      if (tmpIn) std::fclose(tmpIn);
+    } else {
+      stats = opencc_plus::ConvertStreamParallel(*engine, fin, fout, streamOpts);
+    }
+
+    std::fflush(fout);
+    if (fin != stdin) std::fclose(fin);
+    if (fout != stdout) std::fclose(fout);
+
+    if (!tempOutPath.empty()) {
+      if (!opencc_plus::RenameFileReplaceUtf8(tempOutPath, outputPath)) {
+        opencc_plus::RemoveFileUtf8(tempOutPath);
+        throw std::runtime_error("Failed replacing input file in-place: " + outputPath);
+      }
+    }
+
+    auto t2 = std::chrono::steady_clock::now();
+    double loadMs = std::chrono::duration<double, std::milli>(t1 - t0).count();
+    double totalMs = std::chrono::duration<double, std::milli>(t2 - t0).count();
+    double convTotalMs = std::chrono::duration<double, std::milli>(t2 - t1).count();
+
+    if (!measuredResultPath.empty()) {
+      WriteMeasuredResultJson(measuredResultPath, loadMs, stats.convertMs, stats.writeMs,
+                              totalMs, stats.inputBytes, stats.outputBytes, lineByLine, outputMode);
+    }
+
+    if (measure) {
+      std::fprintf(stderr, "load=%.1fms convert=%.1fms total=%.1fms\n", loadMs, convTotalMs, totalMs);
+    }
+  } catch (const std::exception& e) {
+    std::cerr << "opencc-plus error: " << e.what() << "\n";
+    return 1;
+  }
+
+  return 0;
+}
