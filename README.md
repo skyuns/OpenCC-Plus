@@ -46,7 +46,31 @@
    ```bat
    opencc-plus.exe -c tw2sp_jieba.json -i input.txt -o output.txt
    ```
-   常用額外參數：`-j <執行緒數>`、`--version`、`--segmentation`、`--inspect`、`--ambiguities`、`--measured_result <file>`。
+
+### CLI 參數說明
+
+與官方 `opencc.exe` 參數相容（且 **CLI 模式絕不讀取 `opencc-plus.ini`**），並額外提供 `-j`／`--threads` 與 `--chunk-kb` 控制多執行緒平行化；圖形介面的分詞檢視以 `/` 分隔顯示，而 CLI `--segmentation` 則與官方相同輸出 JSON。
+
+| 參數 | 來源 | 說明 |
+|---|---|---|
+| `-c`, `--config <file>` | 官方相容 | 指定設定檔（如 `tw2sp_jieba.json`） |
+| `-i`, `--input <file>` | 官方相容 | 輸入檔案路徑（未指定時讀 `stdin`） |
+| `-o`, `--output <file>` | 官方相容 | 輸出檔案路徑（未指定時寫 `stdout`） |
+| `--path <dir>` | 官方相容 | 額外搜尋設定與詞庫的資料夾 |
+| `--in-place` | 官方相容 | 直接覆寫原輸入檔 |
+| `--from-encoding`, `--encoding <enc>` | 官方相容 | 指定輸入編碼（預設自動偵測） |
+| `--to-encoding <enc>` | 官方相容 | 指定輸出編碼（預設同輸入編碼） |
+| `--include-tofu-risk-dictionaries` | 官方相容 | 啟用擴充字（豆腐字風險字典） |
+| `--segmentation` | 官方相容 | 逐行輸出分詞結果 JSON（與 `--inspect`／`--ambiguities` 互斥） |
+| `--inspect` | 官方相容 | 逐行輸出各階段轉換詳情 JSON |
+| `--ambiguities` | 官方相容 | 輸出多義候選 JSONL（`def`／`lit`／`amb`／`end`） |
+| `--measured_result <file>` | 官方相容 | 將計時結果寫入指定 JSON 檔 |
+| `--measure` | 官方相容 | 啟用計時量測 |
+| `--noflush <0\|1>` | 官方相容 | 控制串流輸出是否即時 flush |
+| `--version` | 官方相容 | 顯示版本資訊並離開 |
+| `-h`, `--help` | 官方相容 | 顯示參數說明並離開 |
+| `-j`, `--threads <n>` | **Plus 額外** | 指定執行緒數（預設：全部核心 − 2） |
+| `--chunk-kb <kb>` | **Plus 額外** | 指定平行切塊大小（KB，預設 `512`） |
 
 > **小篆（`seal`）顯示提醒**：`t2seal` / `s2seal` 使用 Unicode 18.0 小篆區塊（`U+3D000–U+3FC3F`），需另行安裝支援該區塊的字型（例如開源的 [Sealie](https://github.com/iebb/sealie)）。一般將小篆畫在普通漢字碼位的字型無法正確顯示轉換結果。
 
