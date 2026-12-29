@@ -1,0 +1,76 @@
+name: Build OpenCC-Plus (Win64 llvm-mingw)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build-win64:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install llvm-mingw (20261215 ucrt-ubuntu-22.04-x86_64)
+        run: |
+          set -euo pipefail
+          URL="https://github.com/mstorsjo/llvm-mingw/releases/download/20261215/llvm-mingw-20261215-ucrt-ubuntu-22.04-x86_64.tar.xz"
+          curl -fsSL -o /tmp/llvm-mingw.tar.xz "$URL"
+          tar -xJf /tmp/llvm-mingw.tar.xz -C /tmp
+          echo "/tmp/llvm-mingw-20261215-ucrt-ubuntu-22.04-x86_64/bin" >> "$GITHUB_PATH"
+
+      - name: Fetch OpenCC deps (rapidjson & marisa)
+        run: |
+          set -euo pipefail
+          git clone --depth 1 https://github.com/BYVoid/OpenCC.git /tmp/opencc-deps
+
+      - name: Build static libmarisa.a (Win64)
+        run: |
+          set -euo pipefail
+          MARISA_DIR="/tmp/opencc-deps/deps/marisa-0.3.1"
+          mkdir -p /tmp/marisa-build
+          for f in $(find "$MARISA_DIR/lib/marisa" -name '*.cc' | sort); do
+            obj="/tmp/marisa-build/$(echo "$f" | sed 's|/|_|g').o"
+            x86_64-w64-mingw32-clang++ -O3 -std=c++17 -static \
+              -I"$MARISA_DIR/include" -I"$MARISA_DIR/lib" \
+              -c "$f" -o "$obj"
+          done
+          x86_64-w64-mingw32-ar rcs /tmp/marisa-build/libmarisa.a /tmp/marisa-build/*.o
+          ls -lh /tmp/marisa-build/libmarisa.a
+
+      - name: Build opencc-plus.exe (static Win64)
+        run: |
+          set -euo pipefail
+          RJ="/tmp/opencc-deps/deps/rapidjson-1.1.0"
+          MR="/tmp/opencc-deps/deps/marisa-0.3.1/include"
+          x86_64-w64-mingw32-windres -I src src/opencc_plus.rc -O coff -o /tmp/opencc_plus.res
+          x86_64-w64-mingw32-clang++ -O3 -std=c++20 -Wall -Wextra -DUNICODE -D_UNICODE -mwindows -pthread -static \
+            -Isrc -I"$RJ" -I"$MR" \
+            src/main.cpp src/gui_win32.cpp src/ocd2_loader.cpp src/fast_jieba.cpp \
+            src/config_engine.cpp src/stream_engine.cpp src/encoding.cpp /tmp/opencc_plus.res \
+            /tmp/marisa-build/libmarisa.a \
+            -lcomctl32 -lcomdlg32 -lshell32 -lversion -lole32 -lshlwapi -lgdi32 -luser32 -luxtheme \
+            -o opencc-plus.exe
+          ls -lh opencc-plus.exe
+
+      - name: Package zip and compute SHA-256
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import zipfile
+          with zipfile.ZipFile("OpenCC_Plus-win64.zip", "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
+              zf.write("opencc-plus.exe", arcname="opencc-plus.exe")
+          PY
+          sha256sum opencc-plus.exe | tee opencc-plus.exe.sha256
+          sha256sum OpenCC_Plus-win64.zip | tee OpenCC_Plus-win64.zip.sha256
+
+      - name: Upload OpenCC-Plus artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: OpenCC-Plus-win64
+          path: |
+            opencc-plus.exe
+            opencc-plus.exe.sha256
+            OpenCC_Plus-win64.zip
+            OpenCC_Plus-win64.zip.sha256
+          if-no-files-found: error
