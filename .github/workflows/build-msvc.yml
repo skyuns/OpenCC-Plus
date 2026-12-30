@@ -60,7 +60,7 @@ jobs:
             main.cpp gui_win32.cpp ocd2_loader.cpp fast_jieba.cpp `
             config_engine.cpp stream_engine.cpp encoding.cpp "$res" "$marisaLib" `
             /link /LTCG /SUBSYSTEM:WINDOWS /ENTRY:mainCRTStartup /OUT:"..\opencc-plus.exe" `
-            comctl32.lib comdlg32.lib shell32.lib version.lib ole32.lib shlwapi.lib gdi32.lib user32.lib uxtheme.lib
+            comctl32.lib comdlg32.lib shell32.lib version.lib ole32.lib shlwapi.lib gdi32.lib user32.lib uxtheme.lib d2d1.lib dwrite.lib
           $rc = $LASTEXITCODE
           Pop-Location
           if ($rc -ne 0) { exit $rc }

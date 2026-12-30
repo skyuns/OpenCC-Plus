@@ -428,6 +428,7 @@ enum CtrlId {
   ID_SCROLL_OUT = 1321,
   ID_CB_OUT_FONT = 1322,
   ID_SEAL_VIEW = 1323,
+  ID_CB_OUT_FONT_SIZE = 1324,
 
   // Footer
   ID_LINK_GITHUB = 1401,
@@ -475,6 +476,7 @@ struct GuiSettings {
   UiLang uiLang = UiLang::ZhTw;
   std::string fileExts = ".txt,.text,.log,.md,.srt";
   std::string outFont;  // empty = default UI font
+  int outFontSizeDelta = 0;  // 0, 2, 4, 6
   std::vector<std::string> mruModes;
 };
 
@@ -568,6 +570,7 @@ struct AppState {
   HWND hEditSegView = nullptr, hLblTextStatus = nullptr;
   HWND hScrollIn = nullptr, hScrollOut = nullptr;
   HWND hCbOutFont = nullptr;
+  HWND hCbOutFontSize = nullptr;
   std::vector<std::wstring> outFontList;
   HWND hSealView = nullptr;
   bool sealViewActive = false;
@@ -794,6 +797,9 @@ void LoadGuiSettings(GuiSettings& st) {
   wchar_t outFontBuf[128] = {};
   GetPrivateProfileStringW(L"UI", L"OutFont", L"", outFontBuf, 128, ini.c_str());
   st.outFont = WideToUtf8(outFontBuf);
+  int szDelta = static_cast<int>(GetPrivateProfileIntW(L"UI", L"OutFontSizeDelta", 0, ini.c_str()));
+  if (szDelta != 0 && szDelta != 2 && szDelta != 4 && szDelta != 6) szDelta = 0;
+  st.outFontSizeDelta = szDelta;
 
   wchar_t mruBuf[512] = {};
   GetPrivateProfileStringW(L"UI", L"MruModes", L"", mruBuf, 512, ini.c_str());
@@ -835,6 +841,7 @@ void SaveGuiSettings(const GuiSettings& st) {
   putInt(L"UI", L"Language", static_cast<int>(st.uiLang));
   WritePrivateProfileStringW(L"UI", L"FileExts", Utf8ToWide(st.fileExts).c_str(), ini.c_str());
   WritePrivateProfileStringW(L"UI", L"OutFont", Utf8ToWide(st.outFont).c_str(), ini.c_str());
+  putInt(L"UI", L"OutFontSizeDelta", st.outFontSizeDelta);
 
   std::string mruCsv;
   for (size_t i = 0; i < st.mruModes.size() && i < kMruCount; ++i) {
@@ -1447,16 +1454,26 @@ std::vector<std::wstring> EnumChineseAndSealFonts(HWND hOwner) {
   return std::vector<std::wstring>(names.begin(), names.end());
 }
 
+const wchar_t* DefaultFontSizeLabel() {
+  if (!g_app) return L"預設";
+  switch (g_app->settings.uiLang) {
+    case UiLang::ZhCn: return L"默认";
+    case UiLang::En: return L"Default";
+    default: return L"預設";
+  }
+}
+
 void ApplyOutputFont(HWND hEdit, bool applyAll) {
   if (!hEdit || !g_app) return;
   std::wstring face = Utf8ToWide(g_app->settings.outFont);
   if (face.empty()) {
-    // Revert to default UI font name (matches CreateMainFonts)
     face = L"Microsoft JhengHei UI";
   }
+  const int pt = 11 + g_app->settings.outFontSizeDelta;
   CHARFORMAT2W cf{};
   cf.cbSize = sizeof(cf);
-  cf.dwMask = CFM_FACE;
+  cf.dwMask = CFM_FACE | CFM_SIZE;
+  cf.yHeight = pt * 20;  // twips (1 pt = 20 twips)
   wcsncpy(cf.szFaceName, face.c_str(), LF_FACESIZE - 1);
   cf.szFaceName[LF_FACESIZE - 1] = L'\0';
   SendMessageW(hEdit, EM_SETCHARFORMAT, SCF_DEFAULT, reinterpret_cast<LPARAM>(&cf));
@@ -1545,8 +1562,34 @@ bool EnsureSealDWriteFactories() {
   return true;
 }
 
+size_t EstimateVisibleSealUnits() {
+  if (!g_app || !g_app->hSealView) return 20;
+  RECT rc{};
+  GetClientRect(g_app->hSealView, &rc);
+  int viewH = std::max(1, static_cast<int>(rc.bottom - rc.top));
+  float dpiScale = static_cast<float>(g_app->dpi) / 96.0f;
+  float px = (15.0f + static_cast<float>(g_app->settings.outFontSizeDelta) * (96.0f / 72.0f)) * dpiScale;
+  int lineH = std::max(14, static_cast<int>(std::ceil(px * 1.45f)));
+  return std::max<size_t>(4, static_cast<size_t>(viewH / lineH));
+}
+
 void UpdateSealScrollBar() {
   if (!g_app || !g_app->hSealView) return;
+  if (g_app->outBuf.active) {
+    SCROLLINFO si{};
+    si.cbSize = sizeof(si);
+    si.fMask = SIF_RANGE | SIF_PAGE | SIF_POS;
+    si.nMin = 0;
+    size_t maxIdx = g_app->outBuf.units.empty() ? 0 : (g_app->outBuf.units.size() - 1);
+    if (maxIdx > static_cast<size_t>(INT_MAX)) maxIdx = static_cast<size_t>(INT_MAX);
+    si.nMax = static_cast<int>(maxIdx);
+    size_t page = EstimateVisibleSealUnits();
+    si.nPage = static_cast<UINT>(std::min<size_t>(page, static_cast<size_t>(INT_MAX)));
+    size_t pos = std::min(g_app->outBuf.topUnit, maxIdx);
+    si.nPos = static_cast<int>(pos);
+    SetScrollInfo(g_app->hSealView, SB_VERT, &si, TRUE);
+    return;
+  }
   RECT rc{};
   GetClientRect(g_app->hSealView, &rc);
   int viewH = std::max(1, static_cast<int>(rc.bottom - rc.top));
@@ -1583,6 +1626,12 @@ void RebuildSealLayout() {
     UpdateSealScrollBar();
     return;
   }
+
+  // Apply right-pane font size delta (+0/+2/+4/+6 pt) uniformly across layout
+  float fontPx = (15.0f + static_cast<float>(g_app->settings.outFontSizeDelta) * (96.0f / 72.0f)) *
+                 (static_cast<float>(g_app->dpi) / 96.0f);
+  DWRITE_TEXT_RANGE allRng{0, static_cast<UINT32>(g_app->sealViewText.size())};
+  g_app->sealLayout->SetFontSize(fontPx, allRng);
 
   std::wstring sealFont = ResolveSealFontName();
   const auto& t = g_app->sealViewText;
@@ -1622,14 +1671,32 @@ void RebuildSealLayout() {
   UpdateSealScrollBar();
 }
 
+void LoadSealVirtualSlice(size_t newTopUnit) {
+  if (!g_app || !g_app->outBuf.active) return;
+  size_t vis = EstimateVisibleSealUnits();
+  size_t maxTop = g_app->outBuf.MaxTopUnit(vis);
+  if (newTopUnit > maxTop) newTopUnit = maxTop;
+  const bool atBottom = (newTopUnit >= maxTop);
+  g_app->sealViewText = g_app->outBuf.GetSliceAt(newTopUnit);
+  RebuildSealLayout();
+  if (g_app->hSealView) {
+    RECT rc{};
+    GetClientRect(g_app->hSealView, &rc);
+    int viewH = std::max(1, static_cast<int>(rc.bottom - rc.top));
+    int maxScroll = std::max(0, g_app->sealContentH - viewH);
+    g_app->sealScrollY = atBottom ? maxScroll : 0;
+    UpdateSealScrollBar();
+    InvalidateRect(g_app->hSealView, nullptr, FALSE);
+  }
+}
+
 void SetSealViewText(std::wstring_view text) {
   if (!g_app) return;
-  constexpr size_t kSealDisplayMaxChars = 64 * 1024;
-  if (text.size() > kSealDisplayMaxChars) {
-    g_app->sealViewText.assign(text.substr(0, kSealDisplayMaxChars));
-  } else {
-    g_app->sealViewText.assign(text);
+  if (g_app->outBuf.active) {
+    LoadSealVirtualSlice(0);
+    return;
   }
+  g_app->sealViewText.assign(text);
   g_app->sealScrollY = 0;
   RebuildSealLayout();
   if (g_app->hSealView) InvalidateRect(g_app->hSealView, nullptr, FALSE);
@@ -1657,6 +1724,33 @@ LRESULT CALLBACK SealViewProc(HWND hWnd, UINT msg, WPARAM wp, LPARAM lp) {
       return 0;
     case WM_VSCROLL: {
       if (!g_app) return 0;
+      if (g_app->outBuf.active) {
+        size_t vis = EstimateVisibleSealUnits();
+        size_t maxTop = g_app->outBuf.MaxTopUnit(vis);
+        size_t cur = g_app->outBuf.topUnit;
+        size_t next = cur;
+        switch (LOWORD(wp)) {
+          case SB_LINEUP: next = (cur > 3) ? (cur - 3) : 0; break;
+          case SB_LINEDOWN: next = std::min(maxTop, cur + 3); break;
+          case SB_PAGEUP: next = (cur > vis) ? (cur - vis) : 0; break;
+          case SB_PAGEDOWN: next = std::min(maxTop, cur + vis); break;
+          case SB_TOP: next = 0; break;
+          case SB_BOTTOM: next = maxTop; break;
+          case SB_THUMBTRACK:
+          case SB_THUMBPOSITION: {
+            SCROLLINFO si{};
+            si.cbSize = sizeof(si);
+            si.fMask = SIF_TRACKPOS;
+            if (GetScrollInfo(hWnd, SB_VERT, &si)) {
+              next = std::min<size_t>(maxTop, static_cast<size_t>(std::max(0, si.nTrackPos)));
+            }
+            break;
+          }
+          default: break;
+        }
+        LoadSealVirtualSlice(next);
+        return 0;
+      }
       RECT rc{};
       GetClientRect(hWnd, &rc);
       int viewH = std::max(1, static_cast<int>(rc.bottom - rc.top));
@@ -1689,6 +1783,17 @@ LRESULT CALLBACK SealViewProc(HWND hWnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_MOUSEWHEEL: {
       if (!g_app) return 0;
       int delta = GET_WHEEL_DELTA_WPARAM(wp);
+      if (g_app->outBuf.active) {
+        int lines = -(delta / WHEEL_DELTA) * 3;
+        if (lines != 0) {
+          size_t maxTop = g_app->outBuf.MaxTopUnit(EstimateVisibleSealUnits());
+          long long next = static_cast<long long>(g_app->outBuf.topUnit) + lines;
+          if (next < 0) next = 0;
+          if (next > static_cast<long long>(maxTop)) next = static_cast<long long>(maxTop);
+          LoadSealVirtualSlice(static_cast<size_t>(next));
+        }
+        return 0;
+      }
       int step = -(delta / WHEEL_DELTA) * S(64);
       RECT rc{};
       GetClientRect(hWnd, &rc);
@@ -1791,7 +1896,8 @@ void InitRichEditDefaults(HWND hEdit) {
   cf.crBackColor = th.panel;
   cf.dwEffects = 0;
   SendMessageW(hEdit, EM_SETCHARFORMAT, SCF_DEFAULT, reinterpret_cast<LPARAM>(&cf));
-  if (g_app && hEdit == g_app->hEditOutText && !g_app->settings.outFont.empty()) {
+  if (g_app && hEdit == g_app->hEditOutText &&
+      (!g_app->settings.outFont.empty() || g_app->settings.outFontSizeDelta != 0)) {
     ApplyOutputFont(hEdit, false);
   }
 }
@@ -2456,14 +2562,20 @@ void RunTextConvert(bool force) {
   std::wstring wOut = Utf8ToWide(outUtf8);
   const bool wantSeal = (cfgId == "t2seal" || cfgId == "s2seal" || ContainsSealPlane3(wOut));
   g_app->sealViewActive = wantSeal && (g_app->hSealView != nullptr);
+  LoadTextIntoOutput(std::move(wOut));
   if (g_app->sealViewActive) {
-    SetSealViewText(wOut);
+    std::wstring_view outView = g_app->outBuf.active ? std::wstring_view(g_app->outBuf.fullText)
+                                                     : std::wstring_view();
+    if (g_app->outBuf.active) {
+      SetSealViewText(outView);
+    } else {
+      SetSealViewText(ReadRichEditWide(g_app->hEditOutText, false));
+    }
   } else if (!g_app->sealViewText.empty()) {
     g_app->sealViewText.clear();
     if (g_app->sealLayout) { g_app->sealLayout->Release(); g_app->sealLayout = nullptr; }
     g_app->sealContentH = 0;
   }
-  LoadTextIntoOutput(std::move(wOut));
   SyncVirtualLayoutAndBars();
 
   bool showDiff = (SendMessageW(g_app->hChkDiff, BM_GETCHECK, 0, 0) == BST_CHECKED);
@@ -3361,6 +3473,12 @@ void ApplyUiLanguage() {
     SendMessageW(g_app->hCbOutFont, CB_INSERTSTRING, 0, reinterpret_cast<LPARAM>(DefaultFontLabel()));
     SendMessageW(g_app->hCbOutFont, CB_SETCURSEL, (curSel >= 0) ? curSel : 0, 0);
   }
+  if (g_app->hCbOutFontSize && SendMessageW(g_app->hCbOutFontSize, CB_GETCOUNT, 0, 0) > 0) {
+    LRESULT curSel = SendMessageW(g_app->hCbOutFontSize, CB_GETCURSEL, 0, 0);
+    SendMessageW(g_app->hCbOutFontSize, CB_DELETESTRING, 0, 0);
+    SendMessageW(g_app->hCbOutFontSize, CB_INSERTSTRING, 0, reinterpret_cast<LPARAM>(DefaultFontSizeLabel()));
+    SendMessageW(g_app->hCbOutFontSize, CB_SETCURSEL, (curSel >= 0) ? curSel : 0, 0);
+  }
   SetWindowTextW(g_app->hBtnSwapText, s.swap);
   SetWindowTextW(g_app->hChkLive, s.liveConv);
   SetWindowTextW(g_app->hBtnConvertNow, s.convertNow);
@@ -3394,7 +3512,7 @@ void ShowTab(int tab) {
   bool segVis = (tab == 1) && (SendMessageW(g_app->hChkSegView, BM_GETCHECK, 0, 0) == BST_CHECKED);
   HWND textCtrls[] = {
       g_app->hLblInText, g_app->hBtnPasteIn, g_app->hBtnCopyIn, g_app->hBtnClearIn, g_app->hEditInText,
-      g_app->hLblOutText, g_app->hCbOutFont, g_app->hBtnCopyOut, g_app->hBtnSwapText, g_app->hEditOutText,
+      g_app->hLblOutText, g_app->hCbOutFont, g_app->hCbOutFontSize, g_app->hBtnCopyOut, g_app->hBtnSwapText, g_app->hEditOutText,
       g_app->hChkLive, g_app->hBtnConvertNow, g_app->hChkDiff, g_app->hChkSegView,
       g_app->hChkCandidates, g_app->hLblTextStatus};
   for (HWND h : textCtrls) ShowWindow(h, tShow);
@@ -3532,11 +3650,16 @@ void LayoutControls(int w, int h) {
       MoveWindow(g_app->hEditInText, m, edY, halfW, edH, TRUE);
     }
 
-    int fontCbW = std::min(S(172), std::max(S(110), halfW - S(296)));
-    int fontCbX = rx + halfW - S(174) - fontCbW;
-    MoveWindow(g_app->hLblOutText, rx, ty + S(6), std::max(S(88), fontCbX - rx - S(6)), S(22), TRUE);
+    int fontSzW = S(66);
+    int fontSzX = rx + halfW - S(174) - fontSzW;
+    int fontCbW = std::min(S(164), std::max(S(96), halfW - S(368)));
+    int fontCbX = fontSzX - S(6) - fontCbW;
+    MoveWindow(g_app->hLblOutText, rx, ty + S(6), std::max(S(80), fontCbX - rx - S(6)), S(22), TRUE);
     if (g_app->hCbOutFont) {
       MoveWindow(g_app->hCbOutFont, fontCbX, ty + S(1), fontCbW, S(240), TRUE);
+    }
+    if (g_app->hCbOutFontSize) {
+      MoveWindow(g_app->hCbOutFontSize, fontSzX, ty + S(1), fontSzW, S(160), TRUE);
     }
     MoveWindow(g_app->hBtnSwapText, rx + halfW - S(92), ty, S(92), S(28), TRUE);
     MoveWindow(g_app->hBtnCopyOut, rx + halfW - S(166), ty, S(68), S(28), TRUE);
@@ -4211,6 +4334,16 @@ void CreateMainControls(HWND hwnd) {
   if (selFontIdx == 0 && !g_app->settings.outFont.empty()) {
     g_app->settings.outFont.clear();
   }
+  g_app->hCbOutFontSize = mk(L"COMBOBOX", L"", CBS_DROPDOWNLIST, 0, ID_CB_OUT_FONT_SIZE, g_app->fontSmall);
+  SendMessageW(g_app->hCbOutFontSize, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(DefaultFontSizeLabel()));
+  SendMessageW(g_app->hCbOutFontSize, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"+2"));
+  SendMessageW(g_app->hCbOutFontSize, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"+4"));
+  SendMessageW(g_app->hCbOutFontSize, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"+6"));
+  int selSzIdx = 0;
+  if (g_app->settings.outFontSizeDelta == 2) selSzIdx = 1;
+  else if (g_app->settings.outFontSizeDelta == 4) selSzIdx = 2;
+  else if (g_app->settings.outFontSizeDelta == 6) selSzIdx = 3;
+  SendMessageW(g_app->hCbOutFontSize, CB_SETCURSEL, selSzIdx, 0);
   g_app->hBtnCopyOut = mk(L"BUTTON", L"", BS_OWNERDRAW, 0, ID_BTN_COPY_OUT);
   g_app->hBtnSwapText = mk(L"BUTTON", L"", BS_OWNERDRAW, 0, ID_BTN_SWAP_TEXT);
   g_app->hEditOutText = mk(g_app->richEditClass, L"", ES_MULTILINE | ES_READONLY | WS_VSCROLL | ES_AUTOVSCROLL,
@@ -4745,6 +4878,22 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             } else {
               g_app->settings.outFont = WideToUtf8(g_app->outFontList[static_cast<size_t>(sel - 1)]);
             }
+            SaveGuiSettings(g_app->settings);
+            ApplyOutputFont(g_app->hEditOutText, true);
+            if (g_app->sealViewActive && g_app->hSealView) {
+              RebuildSealLayout();
+              InvalidateRect(g_app->hSealView, nullptr, FALSE);
+            }
+          }
+          break;
+        case ID_CB_OUT_FONT_SIZE:
+          if (code == CBN_SELCHANGE) {
+            int sel = static_cast<int>(SendMessageW(g_app->hCbOutFontSize, CB_GETCURSEL, 0, 0));
+            int delta = 0;
+            if (sel == 1) delta = 2;
+            else if (sel == 2) delta = 4;
+            else if (sel == 3) delta = 6;
+            g_app->settings.outFontSizeDelta = delta;
             SaveGuiSettings(g_app->settings);
             ApplyOutputFont(g_app->hEditOutText, true);
             if (g_app->sealViewActive && g_app->hSealView) {
