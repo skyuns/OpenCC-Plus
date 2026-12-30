@@ -6,6 +6,15 @@
 
 ---
 
+## 專案定位與核心原則
+
+- **目標**：打造官方 OpenCC（`BYVoid/OpenCC`）的高速、穩定、單一執行檔替代工具 `opencc-plus.exe`。
+- **資料與設定全用官方**：不自帶詞庫、不維護詞庫同步；直接讀取官方 portable 結構（`bin/` 往上一層的 `../share/opencc/`）下的 `.json`、`.ocd2` 與 `jieba_dict/`。
+- **邏輯對齊官方**：依官方 JSON 的 `normalization`、`segmentation`（`mmseg` / `jieba`）、`conversion_chain`、`group`（`short_circuit` / `union`，含巢狀群組）、`inline`、`may_output_tofu` 語意執行。
+- **CLI 與 GUI 分離**：帶參數啟動走純 CLI 模式（**不讀取 `opencc-plus.ini`**）；雙擊無參數啟動則開啟雙分頁圖形介面。
+
+---
+
 ## 介面預覽
 
 ### 檔案轉換
@@ -19,19 +28,23 @@
 ## 主要特色
 
 - **直接沿用官方詞庫**：放入官方 OpenCC 的 `bin/` 資料夾即可直接讀取 `../share/opencc/` 的 `.ocd2` 與 `.json` 設定，不需另行維護詞庫。
-- **相容 OpenCC 1.4.2 以上**：同時支援新版 `jieba_merged.ocd2` 與 1.4.2 舊版 `.utf8` 結巴詞典檔（`jieba.dict.utf8` / `hmm_model.utf8` / `user.dict.utf8`）。
+- **相容 OpenCC 1.1.x 以上（`.ocd2` 格式）**：已實測全部官方 Windows 攜帶版 `1.3.0`～`1.4.2`（0 失敗），並同時支援新版 `jieba_merged.ocd2` 與舊版 `.utf8` 結巴詞典檔（`jieba.dict.utf8` / `hmm_model.utf8` / `user.dict.utf8`）。
 - **多核心高速串流**：512 KB 智慧分塊平行處理，速度較官方單執行緒版本提升數倍至十倍以上（依模式與核心數而定）。
 - **修正官方分段斷詞問題**：以換行、標點與詞邊界保護切塊，避免官方 1 MB − 16 字切塊造成如「乾坤 → 干坤」之誤轉；全程 Binary I/O 保留原始 LF / CRLF 換行格式。
 - **雙模式單一執行檔**：
   - **圖形介面（雙擊開啟）**：
-    - **檔案轉換**（暖米＋深青綠）：上方顯示目標路徑（過長自動中間 `...` 省略），瀏覽或拖放自動切換左側資料夾清單；支援 `Ctrl`/`Shift` 多選、自動偵測編碼（含日文常用編碼與無 BOM UTF-16）、預覽（部分內容）與重新整理，輸出自動加 `_模式` 後綴不覆蓋原檔（新產生檔案以淡綠底色標示）。
-    - **文字轉換**（霧藍＋灰藍）：雙欄純文字轉換（貼上上限 4 MB、禁貼圖片；即時轉換、差異高亮與候選字皆預設關閉），左右皆有複製按鈕、`/` 分詞檢視（僅 Jieba 模式開放，上限 200 KB）與一對多 **候選字**（上限 200 KB，點擊底線高亮字詞可切換候選），耗時以秒數顯示。
+    - **檔案轉換**（淺白背景＋設定內三選一配色，由 Antigravity 創作配色，預設 **C：莫蘭迪藕紫**，可切換 **A：燕麥咖啡**／**B：鼠尾草森林**）：上方顯示目標路徑（過長自動中間 `...` 省略），瀏覽或拖放自動切換左側資料夾清單；左右視窗 **50%／50%** 均分，左側清單右側精簡顯示檔案大小（`B`/`KB`/`MB` 整數、`GB` 一位小數），右側預覽標題顯示編碼、精確位元組數與修改日期；支援 `Ctrl`/`Shift` 多選、自動偵測編碼（含日文常用編碼與無 BOM UTF-16）與重新整理，輸出自動加 `_模式` 後綴不覆蓋原檔（新產生檔案以淡綠底色標示）。
+    - **文字轉換**（霧藍＋灰藍）：雙欄純文字轉換（貼上上限 **16 MB**、禁貼圖片；即時轉換、差異高亮與候選字皆預設關閉），左右皆有複製按鈕，原文標題旁顯示字數，底下狀態列顯示位元組大小與耗時；四個進階選項超過 **`200 KB`** 自動變灰停用：
+      - **即時轉換**：`200 KB`
+      - **顯示差異 (Diff)**：`200 KB`
+      - **檢視分詞 (`/`)**：`200 KB`（僅 Jieba 模式開放）
+      - **候選字**：`200 KB`（點擊底線高亮字詞可切換一對多候選）
     - **紀錄檔格式（`opencc-plus.log`）**：僅紀錄檔名與耗時（不含引擎欄位與完整路徑），格式為 `[時間] 模式 | 輸入檔名 -> 輸出檔名 (N bytes) | X.XX s | OK/FAIL/CANCEL`，取消勾選「紀錄」即停止寫入。
     - **最近 6 次（MRU）快捷列**，一鍵切換常用模式；內建額外 `*` 結巴模式以藍色標示（如 `t2s_jieba`、`tw2s_jieba`、`hk2s_jieba`）；設定與關於視窗皆為模態對話框。
     - 支援 **繁體中文 / 简体中文 / English** 三語介面，圖示與字體隨系統 DPI 縮放。
-  - **命令列（帶參數啟動）**：相容官方 `opencc.exe` 常用參數，且 **CLI 模式絕不讀取 `opencc-plus.ini`**。
+  - **命令列（帶參數啟動）**：相容官方 `opencc.exe` 常用參數，且 **CLI 模式不讀取 `opencc-plus.ini`**。
 - **純讀取偵測官方版本**：介面右下角僅透過 Windows 版本資源 API 讀取同目錄 `opencc.exe` 版本與日期，**不會在背景執行 `opencc.exe`**。
-  - 有 `opencc.exe`＋詞庫：顯示 `詞庫: OpenCC <版本> (<日期>)`，可正常轉換。
+  - 有 `opencc.exe`＋有詞庫：顯示 `詞庫: OpenCC <版本> (<日期>)`，可正常轉換。
   - 無 `opencc.exe`＋有詞庫：顯示 `詞庫: <日期>`，仍可正常轉換。
   - 無詞庫（無論有無 `opencc.exe`）：顯示 `未偵測到 OpenCC 詞庫`，並停用 `開始轉換`／`立即轉換` 按鈕。
 
@@ -49,7 +62,7 @@
 
 ### CLI 參數說明
 
-與官方 `opencc.exe` 參數相容（且 **CLI 模式絕不讀取 `opencc-plus.ini`**），並額外提供 `-j`／`--threads` 與 `--chunk-kb` 控制多執行緒平行化；圖形介面的分詞檢視以 `/` 分隔顯示，而 CLI `--segmentation` 則與官方相同輸出 JSON。
+與官方 `opencc.exe` 參數相容（且 **CLI 模式不讀取 `opencc-plus.ini`**），並額外提供編碼指定、計時量測、`-t`／`-j`／`--threads` 與 `--chunk-kb`；圖形介面的分詞檢視以 `/` 分隔顯示，而 CLI `--segmentation` 則與官方相同輸出 JSON。
 
 | 參數 | 來源 | 說明 |
 |---|---|---|
@@ -57,22 +70,56 @@
 | `-i`, `--input <file>` | 官方相容 | 輸入檔案路徑（未指定時讀 `stdin`） |
 | `-o`, `--output <file>` | 官方相容 | 輸出檔案路徑（未指定時寫 `stdout`） |
 | `--path <dir>` | 官方相容 | 額外搜尋設定與詞庫的資料夾 |
-| `--in-place` | 官方相容 | 直接覆寫原輸入檔 |
-| `--from-encoding`, `--encoding <enc>` | 官方相容 | 指定輸入編碼（預設自動偵測） |
-| `--to-encoding <enc>` | 官方相容 | 指定輸出編碼（預設同輸入編碼） |
+| `--in-place` | 官方相容 | 允許 `-i` 與 `-o` 指向同一檔案時安全覆寫（單獨加上而未給 `-o` 仍輸出到 `stdout`、原檔不動） |
 | `--include-tofu-risk-dictionaries` | 官方相容 | 啟用擴充字（豆腐字風險字典） |
 | `--segmentation` | 官方相容 | 逐行輸出分詞結果 JSON（與 `--inspect`／`--ambiguities` 互斥） |
 | `--inspect` | 官方相容 | 逐行輸出各階段轉換詳情 JSON |
 | `--ambiguities` | 官方相容 | 輸出多義候選 JSONL（`def`／`lit`／`amb`／`end`） |
 | `--measured_result <file>` | 官方相容 | 將計時結果寫入指定 JSON 檔 |
-| `--measure` | 官方相容 | 啟用計時量測 |
 | `--noflush <0\|1>` | 官方相容 | 控制串流輸出是否即時 flush |
+| `--resource-zip <file>` | 官方相容（隱藏） | 檢查並回報 zip 資源檔狀態（對齊官方錯誤訊息與 exit code；目前尚未實作直接讀取 zip 詞庫） |
+| `--`, `--ignore_rest` | 官方相容 | 停止解析後續參數並忽略 |
 | `--version` | 官方相容 | 顯示版本資訊並離開 |
 | `-h`, `--help` | 官方相容 | 顯示參數說明並離開 |
-| `-j`, `--threads <n>` | **Plus 額外** | 指定執行緒數（預設：全部核心 − 2） |
+| `--from-encoding`, `--encoding <enc>` | **Plus 額外** | 指定輸入編碼（預設自動偵測） |
+| `--to-encoding <enc>` | **Plus 額外** | 指定輸出編碼（預設同輸入編碼） |
+| `--measure` | **Plus 額外** | 於 `stderr` 輸出載入／轉換／總耗時 |
+| `-t`, `--threads <n>` (或 `-j <n>`) | **Plus 額外** | 指定執行緒數（預設：全部核心 − 2） |
 | `--chunk-kb <kb>` | **Plus 額外** | 指定平行切塊大小（KB，預設 `512`） |
 
 > **小篆（`seal`）顯示提醒**：`t2seal` / `s2seal` 使用 Unicode 18.0 小篆區塊（`U+3D000–U+3FC3F`），需另行安裝支援該區塊的字型（例如開源的 [Sealie](https://github.com/iebb/sealie)）。一般將小篆畫在普通漢字碼位的字型無法正確顯示轉換結果。
+
+#### `--segmentation` 與 `--ambiguities` 實測範例（與官方 `v1.4.2.dev62` 輸出完全一致）
+
+- **`--segmentation`（`tw2sp_jieba.json`）**
+  ```bat
+  echo 乾坤滑鼠軟體與網路 | opencc-plus.exe -c tw2sp_jieba.json --segmentation
+  ```
+  ```json
+  {"input":"乾坤滑鼠軟體與網路","segments":["乾坤","滑鼠","軟體","與","網路"]}
+  ```
+- **`--ambiguities`（`s2t.json`）**
+  - 詞組 **`里面`**（`STPhrases` 直接命中，無歧義）：
+    ```bat
+    echo 里面 | opencc-plus.exe -c s2t.json --ambiguities
+    ```
+    ```json
+    {"lit":"裏面\n"}
+    {"end":{"output_bytes":7,"ambiguities":0,"sources":0}}
+    ```
+  - 拆開單字 **`里，面`**（觸發一對多候選標記）：
+    ```bat
+    echo 里，面 | opencc-plus.exe -c s2t.json --ambiguities
+    ```
+    ```json
+    {"def":"里"}
+    {"def":"面"}
+    {"amb":{"t":"裏","s":0}}
+    {"lit":"，"}
+    {"amb":{"t":"面","s":1}}
+    {"lit":"\n"}
+    {"end":{"output_bytes":10,"ambiguities":2,"sources":2}}
+    ```
 
 ---
 
@@ -91,7 +138,7 @@
 
 ---
 
-## 準確度驗證（6 MB 寫實語料，26 種官方模式）
+## 準確度驗證（6 MB 寫實語料，26 種官方 OpenCC Json 模式）
 
 - **測試語料**：`realistic_6mb.txt`（6,293,336 bytes）
 - **對照基準**：`BYVoid/OpenCC` 官方 `opencc`（1T） vs `opencc-plus-linux`（4T）
@@ -107,6 +154,36 @@
 ## 圖示設計意義
 
 `opencc-plus.exe` 圖示採用外方內圓徽章造型，中央以 **書法楷書「字」** 筆觸呼應官方 OpenCC 經典視覺，搭配環形轉換箭頭與 `+` 符號，代表在相容官方 OpenCC 的基礎上，進一步提供多執行緒加速、雙模式介面與邊界修正等加強功能。圖示包含 16 / 24 / 32 / 48 / 64 / 128 px 透明背景多尺寸，縮小時依然清晰辨識。
+
+---
+
+## 相容性與技術來源（Apache-2.0）
+
+### 官方 Windows 攜帶版相容性實測（`1.1.9`～`1.4.2.dev62`）
+
+直接以官方攜帶版 `share/opencc/` 內附之標準 `.json`、`.ocd2` 詞典（含 `STPhrases.ocd2`、`STCharacters.ocd2`、`TSPhrases.ocd2`、`TSCharacters.ocd2`、`TWPhrases.ocd2`、`HKVariants.ocd2` 等）與 `jieba_dict/` 進行載入與轉換測試：
+
+| 官方版本 | JSON 模式數 | 實測結果 | `jieba_dict` 格式 |
+|---|---:|---|---|
+| `ver.1.1.9` | — | 無官方 Windows 攜帶版（僅原始碼，確認為相同 `.json`／`.ocd2` 格式） | — |
+| `ver.1.2.0` | — | 無官方 Windows 攜帶版（僅 `opencc-1.2.0.tar.gz`） | — |
+| `ver.1.3.0` | 16 | **16/16 OK**（0 fail） | 5 個 `.utf8` 詞典檔 |
+| `ver.1.3.1` | 19 | **19/19 OK**（0 fail） | 5 個 `.utf8` 詞典檔 |
+| `ver.1.3.2` | 23 | **23/23 OK**（0 fail） | 5 個 `.utf8` 詞典檔 |
+| `ver.1.4.0` | 23 | **23/23 OK**（0 fail） | 5 個 `.utf8` 詞典檔 |
+| `ver.1.4.1` | 23 | **23/23 OK**（0 fail） | 5 個 `.utf8` 詞典檔 |
+| `ver.1.4.2` | 23 | **23/23 OK**（0 fail） | 5 個 `.utf8` 詞典檔 |
+| `v1.4.2.dev62` | 26 | **26/26 通過**（6 MB 寫實語料對照基準） | `jieba_merged.ocd2`（含小篆 `t2seal`/`s2seal`） |
+
+> 註：不支援早期 OpenCC 1.0.x 的 `.ocd`（Darts-Clone）格式。
+
+- **直接引用之官方相依套件**：`BYVoid/OpenCC` repo 內附之 `deps/rapidjson-1.1.0`（JSON 解析）與 `deps/marisa-0.3.1`（Trie 索引）。
+- **對齊官方規格與邏輯**：
+  - `.ocd2` 二進位字典格式（`OPENCC_MARISA_0.2.5` + `SerializedValues`）讀取方式。
+  - `.json` 設定管線（`normalization`、`segmentation`、`conversion_chain`、`group`、`inline`、`may_output_tofu`）語意與群組優先順序。
+  - `fast_jieba` 演算法對齊 `BYVoid/OpenCC` 之 `JiebaSegmentation.cpp` + `cppjieba`（權重公式、`SPECIAL_SEPARATORS`、DAG+DP、Viterbi HMM），並相容新版 `jieba_merged.ocd2` 與舊版 `.utf8` 結巴詞典檔。
+  - CLI 輸出規格：`--segmentation`、`--inspect`、`--ambiguities`（`def`／`lit`／`amb`／`end` JSONL）與 `--measured_result`。
+- **獨立重新實作部分**：多執行緒智慧邊界切塊串流引擎、BMP 查找表 `FastDict`、`fast_jieba` 零每句配置優化、多編碼自動偵測、以及 Win32 雙模式圖形介面。
 
 ---
 

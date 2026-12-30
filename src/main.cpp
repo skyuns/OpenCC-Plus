@@ -20,7 +20,7 @@
 
 namespace {
 
-constexpr const char* kAppVersion = "0.0.5.0";
+constexpr const char* kAppVersion = "0.0.5.3";
 
 enum class OutputMode { Convert, Segmentation, Inspect, Ambiguities };
 
@@ -32,11 +32,11 @@ void PrintUsage(const char* prog) {
       << "  -i, --input <file>                   Input file (default: stdin)\n"
       << "  -o, --output <file>                  Output file (default: stdout)\n"
       << "  --path <dir>                         Additional search path for configs/dicts\n"
-      << "  --in-place                           Allow overwriting input file safely\n"
-      << "  --from-encoding <enc>                utf8|auto|utf16le|utf16be|big5|gbk|gb18030|shift_jis|euc-jp|iso-2022-jp\n"
-      << "  --to-encoding <enc>                  same|utf8|utf16le|utf16be|big5|gbk|gb18030|shift_jis|euc-jp|iso-2022-jp\n"
-      << "  -j, --threads <N>                    Worker threads (default: auto)\n"
-      << "  --chunk-kb <KB>                      Target chunk size in KB (default: 512)\n"
+      << "  --in-place                           Allow -i and -o to refer to the same file\n"
+      << "  --from-encoding <enc>                [Plus] utf8|auto|utf16le|utf16be|big5|gbk|gb18030|shift_jis|euc-jp|iso-2022-jp\n"
+      << "  --to-encoding <enc>                  [Plus] same|utf8|utf16le|utf16be|big5|gbk|gb18030|shift_jis|euc-jp|iso-2022-jp\n"
+      << "  -t, --threads <N> (or -j <N>)        [Plus] Worker threads (default: auto)\n"
+      << "  --chunk-kb <KB>                      [Plus] Target chunk size in KB (default: 512)\n"
       << "  --include-tofu-risk-dictionaries     Include dictionaries with may_output_tofu\n"
       << "  --segmentation                       Output segmentation result as JSON per line\n"
       << "  --inspect                            Output full per-stage inspection JSON per line\n"
@@ -317,7 +317,7 @@ int main(int argc, char* argv[]) {
         std::cerr << "Unknown encoding: " << args[i] << "\n";
         return 2;
       }
-    } else if ((arg == "-j" || arg == "--threads") && i + 1 < args.size()) {
+    } else if ((arg == "-t" || arg == "-j" || arg == "--threads") && i + 1 < args.size()) {
       streamOpts.numThreads = static_cast<size_t>(std::strtoul(args[++i].c_str(), nullptr, 10));
     } else if (arg == "--chunk-kb" && i + 1 < args.size()) {
       streamOpts.chunkTargetBytes = static_cast<size_t>(std::strtoul(args[++i].c_str(), nullptr, 10)) * 1024;
@@ -336,6 +336,18 @@ int main(int argc, char* argv[]) {
       measuredResultPath = args[++i];
     } else if (arg == "--noflush" && i + 1 < args.size()) {
       ++i;  // accepted for official CLI compatibility
+    } else if (arg == "--resource-zip" && i + 1 < args.size()) {
+      const std::string& zipPath = args[++i];
+      FILE* zf = opencc_plus::OpenFileUtf8(zipPath, "rb");
+      if (!zf) {
+        std::cerr << zipPath << " not found or not accessible.\n";
+        return 1;
+      }
+      std::fclose(zf);
+      std::cerr << "error: --resource-zip is not yet supported in OpenCC Plus.\n";
+      return 1;
+    } else if (arg == "--" || arg == "--ignore_rest") {
+      break;  // stop parsing remaining arguments (matches official TCLAP behavior)
     } else if (arg == "--measure") {
       measure = true;
     } else if (arg == "--version") {
@@ -532,9 +544,20 @@ int main(int argc, char* argv[]) {
       stats = opencc_plus::ConvertStreamParallel(*engine, fin, fout, streamOpts);
     }
 
-    std::fflush(fout);
+    bool writeErr = (std::ferror(fout) != 0);
+    if (std::fflush(fout) != 0) writeErr = true;
     if (fin != stdin) std::fclose(fin);
-    if (fout != stdout) std::fclose(fout);
+    if (fout != stdout) {
+      if (std::fclose(fout) != 0) writeErr = true;
+    }
+
+    if (writeErr) {
+      if (!tempOutPath.empty()) {
+        opencc_plus::RemoveFileUtf8(tempOutPath);
+      }
+      throw std::runtime_error("Write failed for output file: " +
+                               (outputPath.empty() ? std::string("stdout") : outputPath));
+    }
 
     if (!tempOutPath.empty()) {
       if (!opencc_plus::RenameFileReplaceUtf8(tempOutPath, outputPath)) {

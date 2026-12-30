@@ -43,13 +43,15 @@
 namespace opencc_plus {
 namespace {
 
-constexpr const wchar_t* kAppVerW = L"0.0.5.0";
+constexpr const wchar_t* kAppVerW = L"0.0.5.3";
 constexpr const wchar_t* kGitHubUrl = L"https://github.com/skyuns/OpenCC-Plus";
 constexpr int IDI_APPICON = 101;
-constexpr size_t kLiveConvertMaxChars = 500 * 1024;
-constexpr size_t kTextPasteMaxBytes = 4 * 1024 * 1024;
+constexpr size_t kLiveConvertMaxChars = 200 * 1024;
+constexpr size_t kTextPasteMaxBytes = 16 * 1024 * 1024;
+constexpr size_t kDiffMaxBytes = 200 * 1024;
 constexpr size_t kSegViewMaxBytes = 200 * 1024;
-constexpr size_t kDiffMaxChars = 40 * 1024;
+constexpr size_t kCandMaxBytes = 200 * 1024;
+constexpr size_t kDiffMaxChars = 200 * 1024;
 constexpr int kMruCount = 6;
 
 constexpr UINT_PTR kTimerLiveConvert = 1;
@@ -77,13 +79,27 @@ struct ThemeColors {
   COLORREF diffInsBg;
 };
 
-// File Conversion: Warm Morandi cream + deep teal
-constexpr ThemeColors kThemeFiles = {
-    RGB(0xF6, 0xF3, 0xEC), RGB(0xFF, 0xFF, 0xFF), RGB(0xF3, 0xF0, 0xE8),
-    RGB(0xDD, 0xD5, 0xC7), RGB(0x3F, 0x3D, 0x3A), RGB(0x74, 0x70, 0x68),
-    RGB(0x21, 0x4D, 0x4C), RGB(0x1A, 0x3E, 0x3D), RGB(0xDF, 0xEB, 0xE8),
-    RGB(0x9E, 0xBE, 0xB8), RGB(0xB8, 0x54, 0x5C), RGB(0xFB, 0xE8, 0xE8),
-    RGB(0x21, 0x4D, 0x4C), RGB(0xDD, 0xF0, 0xED)};
+// File Conversion: 3 light-background Morandi themes (0=A Oat Espresso, 1=B Sage Forest, 2=C Dusty Plum [default])
+constexpr ThemeColors kFileThemes[3] = {
+    // A: Oat Espresso (light warm white + deep espresso)
+    {RGB(0xFA, 0xF8, 0xF5), RGB(0xFF, 0xFF, 0xFF), RGB(0xF3, 0xEE, 0xE7),
+     RGB(0xDC, 0xD1, 0xC3), RGB(0x3D, 0x35, 0x2F), RGB(0x75, 0x6A, 0x60),
+     RGB(0x6B, 0x4F, 0x3A), RGB(0x56, 0x3E, 0x2D), RGB(0xEE, 0xE4, 0xD8),
+     RGB(0xC2, 0xAA, 0x93), RGB(0xB8, 0x54, 0x5C), RGB(0xFB, 0xE8, 0xE8),
+     RGB(0x6B, 0x4F, 0x3A), RGB(0xF0, 0xE6, 0xDA)},
+    // B: Sage Forest (light clean white + sage forest green)
+    {RGB(0xF8, 0xFA, 0xF7), RGB(0xFF, 0xFF, 0xFF), RGB(0xEE, 0xF3, 0xEC),
+     RGB(0xCB, 0xD6, 0xC7), RGB(0x32, 0x3C, 0x34), RGB(0x62, 0x70, 0x64),
+     RGB(0x3D, 0x5A, 0x45), RGB(0x2F, 0x46, 0x35), RGB(0xE1, 0xEC, 0xDF),
+     RGB(0x9F, 0xB8, 0x9A), RGB(0xB8, 0x54, 0x5C), RGB(0xFB, 0xE8, 0xE8),
+     RGB(0x3D, 0x5A, 0x45), RGB(0xE1, 0xEC, 0xDF)},
+    // C: Dusty Plum (light soft white + Morandi dusty plum, DEFAULT)
+    {RGB(0xFA, 0xF8, 0xF9), RGB(0xFF, 0xFF, 0xFF), RGB(0xF2, 0xEC, 0xF0),
+     RGB(0xDA, 0xCE, 0xD6), RGB(0x3E, 0x34, 0x3B), RGB(0x74, 0x66, 0x6F),
+     RGB(0x6D, 0x4C, 0x62), RGB(0x58, 0x3B, 0x4F), RGB(0xEE, 0xE3, 0xEA),
+     RGB(0xC3, 0xA6, 0xB9), RGB(0xB8, 0x54, 0x5C), RGB(0xFB, 0xE8, 0xE8),
+     RGB(0x6D, 0x4C, 0x62), RGB(0xEE, 0xE3, 0xEA)},
+};
 
 // Text Conversion: Cool Morandi mist-blue + slate blue
 constexpr ThemeColors kThemeText = {
@@ -179,6 +195,10 @@ struct UiStrings {
   const wchar_t* setChunk256;
   const wchar_t* setChunk512;
   const wchar_t* setChunk1024;
+  const wchar_t* setThemeGroup;
+  const wchar_t* setThemeA;
+  const wchar_t* setThemeB;
+  const wchar_t* setThemeC;
   const wchar_t* setExtLbl;
   const wchar_t* setWriteLog;
   const wchar_t* setReset;
@@ -209,7 +229,7 @@ const UiStrings kStrZhTw = {
     L"原文輸入", L"轉換結果", L"貼上", L"複製", L"已複製", L"清空", L"⇄ 交換",
     L"即時轉換", L"立即轉換", L"顯示差異 (Diff)", L"檢視分詞 (/)", L"候選字",
     L"請貼上或輸入文字。", L"已清空。",
-    L"文字超過 500 KB，已暫停即時轉換；請按「立即轉換」或改用「檔案轉換」分頁。", L"載入失敗：",
+    L"文字超過 200 KB，已暫停即時轉換；請按「立即轉換」或改用「檔案轉換」分頁。", L"載入失敗：",
     {L"簡體 (s)", L"繁體 (t)", L"台灣 (tw)", L"香港 (hk)", L"日本 (jp)", L"小篆 (seal)"},
     L"未偵測到 OpenCC 詞庫", L"詞庫: ", L"詞庫: OpenCC ",
     L"進階設定（僅套用 GUI，CLI 不讀取）",
@@ -220,17 +240,20 @@ const UiStrings kStrZhTw = {
     L"保留原始換行格式 (Binary I/O: LF / CRLF)",
     L"切塊大小（多執行緒平行切塊單位）",
     L"256 KB（低記憶體）", L"512 KB（預設）", L"1024 KB（1 MB，大檔）",
+    L"檔案轉換配色（淺白背景）",
+    L"A：燕麥咖啡", L"B：鼠尾草森林", L"C：莫蘭迪藕紫（預設）",
     L"可轉換副檔名（逗號分隔，免加點）：",
     L"寫入紀錄檔 (opencc-plus.log)",
     L"恢復預設", L"儲存", L"取消",
     L"副檔名警告",
     L"偵測到可能為二進位或可執行檔的副檔名：\r\n%s\r\n轉換這類檔案可能會損壞檔案內容。確定仍要儲存嗎？",
     L"關於 OpenCC Plus",
-    L"• 相容官方 OpenCC 1.4.2 以上（支援新版 .ocd2 與舊版 .utf8 結巴詞庫）。\r\n"
+    L"• 相容官方 OpenCC 1.1.x 以上（支援 .ocd2 與舊版 .utf8 結巴詞庫）。\r\n"
     L"• 帶參數啟動走純 CLI 模式（不讀取 opencc-plus.ini）；雙擊直接開啟圖形介面。\r\n"
     L"• 改善官方 1 MB - 16 字切塊斷詞問題（智慧換行 / 標點 / 詞邊界保護）。\r\n"
     L"• 標示 * 的藍色模式為內建額外 Jieba 組合（官方未提供對應 JSON）。\r\n"
     L"• 顯示小篆（seal）字元需安裝 Unicode 18.0 小篆字型（如 Sealie）。\r\n"
+    L"• 文字轉換：即時轉換、顯示差異 (Diff)、檢視分詞 (/)、候選字上限皆為 200 KB。\r\n"
     L"\r\n"
     L"分工說明：\r\n"
     L"• 方案計畫：由 Muse 草擬。\r\n"
@@ -252,7 +275,7 @@ const UiStrings kStrZhCn = {
     L"原文输入", L"转换结果", L"粘贴", L"复制", L"已复制", L"清空", L"⇄ 交换",
     L"实时转换", L"立即转换", L"显示差异 (Diff)", L"查看分词 (/)", L"候选字",
     L"请粘贴或输入文字。", L"已清空。",
-    L"文字超过 500 KB，已暂停实时转换；请点击“立即转换”或改用“文件转换”标签。", L"加载失败：",
+    L"文字超过 200 KB，已暂停实时转换；请点击“立即转换”或改用“文件转换”标签。", L"加载失败：",
     {L"简体 (s)", L"繁体 (t)", L"台湾 (tw)", L"香港 (hk)", L"日本 (jp)", L"小篆 (seal)"},
     L"未检测到 OpenCC 词库", L"词库: ", L"词库: OpenCC ",
     L"高级设置（仅应用 GUI，CLI 不读取）",
@@ -263,17 +286,20 @@ const UiStrings kStrZhCn = {
     L"保留原始换行格式 (Binary I/O: LF / CRLF)",
     L"切块大小（多线程并行切块单位）",
     L"256 KB（低内存）", L"512 KB（默认）", L"1024 KB（1 MB，大档）",
+    L"文件转换配色（浅白背景）",
+    L"A：燕麦咖啡", L"B：鼠尾草森林", L"C：莫兰迪藕紫（默认）",
     L"可转换扩展名（逗号分隔，免加点）：",
     L"写入记录文件 (opencc-plus.log)",
     L"恢复默认", L"保存", L"取消",
     L"扩展名警告",
     L"检测到可能为二进制或可执行文件的扩展名：\r\n%s\r\n转换这类文件可能会损坏文件内容。确定仍要保存吗？",
     L"关于 OpenCC Plus",
-    L"• 兼容官方 OpenCC 1.4.2 以上（支持新版 .ocd2 与旧版 .utf8 结巴词库）。\r\n"
+    L"• 兼容官方 OpenCC 1.1.x 以上（支持 .ocd2 与旧版 .utf8 结巴词库）。\r\n"
     L"• 带参数启动走纯 CLI 模式（不读取 opencc-plus.ini）；双击直接打开图形界面。\r\n"
     L"• 改善官方 1 MB - 16 字切块断词问题（智能换行 / 标点 / 词边界保护）。\r\n"
     L"• 标示 * 的蓝色模式为内置额外 Jieba 组合（官方未提供对应 JSON）。\r\n"
     L"• 显示小篆（seal）字符需安装 Unicode 18.0 小篆字体（如 Sealie）。\r\n"
+    L"• 文字转换：实时转换、显示差异 (Diff)、查看分词 (/)、候选字上限均为 200 KB。\r\n"
     L"\r\n"
     L"分工说明：\r\n"
     L"• 方案计划：由 Muse 草拟。\r\n"
@@ -295,7 +321,7 @@ const UiStrings kStrEn = {
     L"Input Text", L"Converted Output", L"Paste", L"Copy", L"Copied", L"Clear", L"⇄ Swap",
     L"Live Convert", L"Convert Now", L"Show Diff", L"Segments (/)", L"Candidates",
     L"Paste or type text to convert.", L"Cleared.",
-    L"Text exceeds 500 KB; live convert paused. Click Convert Now or use File Convert.", L"Load failed: ",
+    L"Text exceeds 200 KB; live convert paused. Click Convert Now or use File Convert.", L"Load failed: ",
     {L"Simplified (s)", L"Traditional (t)", L"Taiwan (tw)", L"Hong Kong (hk)", L"Japanese (jp)", L"Small Seal (seal)"},
     L"OpenCC data not found", L"Dict: ", L"Dict: OpenCC ",
     L"Advanced Settings (GUI only; CLI ignores .ini)",
@@ -306,13 +332,15 @@ const UiStrings kStrEn = {
     L"Preserve original line endings (Binary I/O: LF / CRLF)",
     L"Chunk size (parallel processing unit)",
     L"256 KB (Low RAM)", L"512 KB (Default)", L"1024 KB (1 MB, Large)",
+    L"File Convert Theme (Light background)",
+    L"A: Oat Espresso", L"B: Sage Forest", L"C: Dusty Plum (Default)",
     L"Allowed extensions (comma-separated, no dot):",
     L"Write conversion log (opencc-plus.log)",
     L"Reset Defaults", L"Save", L"Cancel",
     L"Extension Warning",
     L"Detected binary/executable extensions:\r\n%s\r\nConverting these may corrupt files. Save anyway?",
     L"About OpenCC Plus",
-    L"• Compatible with official OpenCC 1.4.2+ (supports .ocd2 & legacy .utf8\r\n"
+    L"• Compatible with official OpenCC 1.1.x+ (supports .ocd2 & legacy .utf8\r\n"
     L"   Jieba dicts).\r\n"
     L"• CLI mode when launched with args (never reads opencc-plus.ini); GUI on\r\n"
     L"   double-click.\r\n"
@@ -320,6 +348,8 @@ const UiStrings kStrEn = {
     L"   protection).\r\n"
     L"• Blue * modes are built-in extra Jieba combos not shipped in official JSON.\r\n"
     L"• Small Seal (seal) display requires a Unicode 18.0 Seal font (e.g. Sealie).\r\n"
+    L"• Text Convert: Live, Diff, Segments (/), and Candidates are all capped\r\n"
+    L"   at 200 KB.\r\n"
     L"\r\n"
     L"Credits:\r\n"
     L"• Design proposal drafted by Muse.\r\n"
@@ -410,6 +440,9 @@ enum CtrlId {
   ID_SET_CHUNK_256,
   ID_SET_CHUNK_512,
   ID_SET_CHUNK_1024,
+  ID_SET_THEME_A,
+  ID_SET_THEME_B,
+  ID_SET_THEME_C,
   ID_SET_EXTS,
   ID_SET_WRITE_LOG,
   ID_SET_RESET,
@@ -428,6 +461,7 @@ struct GuiSettings {
   bool keepEol = true;
   ThreadMode threadMode = ThreadMode::AutoMinus2;
   int chunkKb = 512;
+  int fileTheme = 2;  // 0=A Oat Espresso, 1=B Sage Forest, 2=C Dusty Plum (default)
   bool writeLog = false;
   UiLang uiLang = UiLang::ZhTw;
   std::string fileExts = ".txt,.text,.log,.md,.srt";
@@ -528,6 +562,8 @@ struct AppState {
 
   // File state
   std::vector<std::string> filePaths;          // always current folder's text files
+  std::vector<uint64_t> fileSizes;             // parallel to filePaths
+  std::vector<FILETIME> fileMtimes;            // parallel to filePaths
   std::vector<std::string> droppedBatchFiles;  // separate list for drag-drop / Browse...
   std::set<std::string> recentOutputFiles;     // lowercase full paths to tint light green
   std::vector<std::string> pendingNewOutputs;
@@ -549,8 +585,13 @@ struct AppState {
 
 AppState* g_app = nullptr;
 
+const ThemeColors& CurFileTheme() {
+  int idx = g_app ? std::clamp(g_app->settings.fileTheme, 0, 2) : 2;
+  return kFileThemes[idx];
+}
+
 const ThemeColors& CurTheme() {
-  return (g_app && g_app->activeTab == 1) ? kThemeText : kThemeFiles;
+  return (g_app && g_app->activeTab == 1) ? kThemeText : CurFileTheme();
 }
 
 HBRUSH CurBgBrush() {
@@ -571,6 +612,40 @@ std::wstring FormatBytesW(uint64_t b) {
   else if (b < 1024 * 1024) swprintf(buf, 64, L"%.1f KB", b / 1024.0);
   else if (b < 1024ULL * 1024 * 1024) swprintf(buf, 64, L"%.2f MB", b / (1024.0 * 1024.0));
   else swprintf(buf, 64, L"%.2f GB", b / (1024.0 * 1024.0 * 1024.0));
+  return buf;
+}
+
+// Compact format for left file list: B/KB/MB integer, GB 1 decimal
+std::wstring FormatBytesCompactW(uint64_t b) {
+  wchar_t buf[64];
+  if (b < 1024) swprintf(buf, 64, L"%llu B", static_cast<unsigned long long>(b));
+  else if (b < 1024ULL * 1024) swprintf(buf, 64, L"%llu KB", static_cast<unsigned long long>(b / 1024ULL));
+  else if (b < 1024ULL * 1024 * 1024) swprintf(buf, 64, L"%llu MB", static_cast<unsigned long long>(b / (1024ULL * 1024ULL)));
+  else swprintf(buf, 64, L"%.1f GB", b / (1024.0 * 1024.0 * 1024.0));
+  return buf;
+}
+
+std::wstring FormatBytesWithCommasW(uint64_t b) {
+  std::wstring raw = std::to_wstring(b);
+  std::wstring out;
+  out.reserve(raw.size() + raw.size() / 3);
+  int cnt = 0;
+  for (size_t i = raw.size(); i > 0; --i) {
+    if (cnt > 0 && cnt % 3 == 0) out.push_back(L',');
+    out.push_back(raw[i - 1]);
+    ++cnt;
+  }
+  std::reverse(out.begin(), out.end());
+  return out;
+}
+
+std::wstring FormatFileTimeShortW(const FILETIME& ftUtc) {
+  if (ftUtc.dwLowDateTime == 0 && ftUtc.dwHighDateTime == 0) return L"";
+  FILETIME ftLocal{};
+  SYSTEMTIME st{};
+  if (!FileTimeToLocalFileTime(&ftUtc, &ftLocal) || !FileTimeToSystemTime(&ftLocal, &st)) return L"";
+  wchar_t buf[64];
+  swprintf(buf, 64, L"%04u-%02u-%02u %02u:%02u", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute);
   return buf;
 }
 
@@ -674,6 +749,7 @@ void LoadGuiSettings(GuiSettings& st) {
       std::clamp<int>(GetPrivateProfileIntW(L"Engine", L"ThreadMode", 0, ini.c_str()), 0, 2));
   int rawChunk = GetPrivateProfileIntW(L"Engine", L"ChunkKb", 512, ini.c_str());
   st.chunkKb = (rawChunk <= 384) ? 256 : (rawChunk >= 768 ? 1024 : 512);
+  st.fileTheme = std::clamp<int>(GetPrivateProfileIntW(L"UI", L"FileTheme", 2, ini.c_str()), 0, 2);
   st.writeLog = GetPrivateProfileIntW(L"UI", L"WriteLog", 0, ini.c_str()) != 0;
 
   int langRaw = GetPrivateProfileIntW(L"UI", L"Language", -1, ini.c_str());
@@ -722,6 +798,7 @@ void SaveGuiSettings(const GuiSettings& st) {
   putInt(L"Engine", L"KeepEol", st.keepEol ? 1 : 0);
   putInt(L"Engine", L"ThreadMode", static_cast<int>(st.threadMode));
   putInt(L"Engine", L"ChunkKb", st.chunkKb);
+  putInt(L"UI", L"FileTheme", std::clamp(st.fileTheme, 0, 2));
   putInt(L"UI", L"WriteLog", st.writeLog ? 1 : 0);
   putInt(L"UI", L"Language", static_cast<int>(st.uiLang));
   WritePrivateProfileStringW(L"UI", L"FileExts", Utf8ToWide(st.fileExts).c_str(), ini.c_str());
@@ -1002,9 +1079,76 @@ bool CurrentModeUsesJieba() {
   return (id.find("_jieba") != std::string::npos);
 }
 
+size_t FastTextInputBytesEstimate() {
+  if (!g_app || !g_app->hEditInText) return 0;
+  GETTEXTLENGTHEX gtl{};
+  gtl.flags = GTL_NUMCHARS;
+  gtl.codepage = 1200;  // UTF-16LE
+  LRESULT charLen = SendMessageW(g_app->hEditInText, EM_GETTEXTLENGTHEX, reinterpret_cast<WPARAM>(&gtl), 0);
+  if (charLen == 0) return 0;
+  if (charLen > 0 && charLen <= 1024 * 1024) {
+    // Exact UTF-8 byte length for inputs <= 1M UTF-16 chars (fast, avoids Wine RichEdit GTL_NUMBYTES overestimate)
+    std::wstring buf(static_cast<size_t>(charLen) + 1, L'\0');
+    GETTEXTEX gt{};
+    gt.cb = static_cast<DWORD>(buf.size() * sizeof(wchar_t));
+    gt.flags = GT_DEFAULT;
+    gt.codepage = 1200;
+    LRESULT copied = SendMessageW(g_app->hEditInText, EM_GETTEXTEX,
+                                  reinterpret_cast<WPARAM>(&gt),
+                                  reinterpret_cast<LPARAM>(buf.data()));
+    if (copied > 0) {
+      int utf8Bytes = WideCharToMultiByte(CP_UTF8, 0, buf.data(), static_cast<int>(copied),
+                                          nullptr, 0, nullptr, nullptr);
+      if (utf8Bytes >= 0) return static_cast<size_t>(utf8Bytes);
+    }
+  }
+  int wlen = GetWindowTextLengthW(g_app->hEditInText);
+  return (wlen > 0) ? static_cast<size_t>(wlen) * 2 : 0;
+}
+
 void UpdateSegViewAvailability() {
-  if (!g_app || !g_app->hChkSegView) return;
-  bool canSeg = CurrentModeUsesJieba();
+  if (!g_app) return;
+  size_t estBytes = FastTextInputBytesEstimate();
+  if (g_app->hLblInText) {
+    GETTEXTLENGTHEX gtl{};
+    gtl.flags = GTL_NUMCHARS;
+    gtl.codepage = 1200;
+    LRESULT charLen = SendMessageW(g_app->hEditInText, EM_GETTEXTLENGTHEX, reinterpret_cast<WPARAM>(&gtl), 0);
+    size_t nChars = (charLen > 0) ? static_cast<size_t>(charLen) : 0;
+    std::wstring lbl = SStr().inTextTitle;
+    if (g_app->settings.uiLang == UiLang::En) {
+      lbl += L" \x2027 " + FormatBytesWithCommasW(nChars) + L" chars";
+    } else {
+      lbl += L" \x2027 " + FormatBytesWithCommasW(nChars) + L" \u5b57";
+    }
+    SetWindowTextW(g_app->hLblInText, lbl.c_str());
+    InvalidateRect(g_app->hLblInText, nullptr, TRUE);
+  }
+  bool canLive = (estBytes <= kLiveConvertMaxChars);
+  bool canDiff = (estBytes <= kDiffMaxBytes);
+  bool canCand = (estBytes <= kCandMaxBytes);
+  bool canSeg = CurrentModeUsesJieba() && (estBytes <= kSegViewMaxBytes);
+
+  if (g_app->hChkLive) {
+    EnableWindow(g_app->hChkLive, canLive ? TRUE : FALSE);
+    if (!canLive && SendMessageW(g_app->hChkLive, BM_GETCHECK, 0, 0) == BST_CHECKED) {
+      SendMessageW(g_app->hChkLive, BM_SETCHECK, BST_UNCHECKED, 0);
+    }
+  }
+  if (g_app->hChkDiff) {
+    EnableWindow(g_app->hChkDiff, canDiff ? TRUE : FALSE);
+    if (!canDiff && SendMessageW(g_app->hChkDiff, BM_GETCHECK, 0, 0) == BST_CHECKED) {
+      SendMessageW(g_app->hChkDiff, BM_SETCHECK, BST_UNCHECKED, 0);
+    }
+  }
+  if (g_app->hChkCandidates) {
+    EnableWindow(g_app->hChkCandidates, canCand ? TRUE : FALSE);
+    if (!canCand && SendMessageW(g_app->hChkCandidates, BM_GETCHECK, 0, 0) == BST_CHECKED) {
+      SendMessageW(g_app->hChkCandidates, BM_SETCHECK, BST_UNCHECKED, 0);
+      g_app->outCandidates.clear();
+    }
+  }
+  if (!g_app->hChkSegView) return;
   EnableWindow(g_app->hChkSegView, canSeg ? TRUE : FALSE);
   if (!canSeg) {
     bool wasChecked = (SendMessageW(g_app->hChkSegView, BM_GETCHECK, 0, 0) == BST_CHECKED);
@@ -1496,7 +1640,7 @@ void RunTextConvert(bool force) {
   WorkerScratch scratch;
   bool showCand = g_app->hChkCandidates &&
                   (SendMessageW(g_app->hChkCandidates, BM_GETCHECK, 0, 0) == BST_CHECKED);
-  bool analyzeCand = showCand && !inUtf8.empty() && inUtf8.size() <= kSegViewMaxBytes;
+  bool analyzeCand = showCand && !inUtf8.empty() && inUtf8.size() <= kCandMaxBytes;
   std::string outUtf8;
   AmbiguityResult ambRes;
   if (analyzeCand) {
@@ -1515,7 +1659,7 @@ void RunTextConvert(bool force) {
   SetRichEditPlainText(g_app->hEditOutText, wOut);
 
   bool showDiff = (SendMessageW(g_app->hChkDiff, BM_GETCHECK, 0, 0) == BST_CHECKED);
-  if (showDiff && !wIn.empty()) {
+  if (showDiff && !wIn.empty() && inUtf8.size() <= kDiffMaxBytes) {
     HighlightDiff(g_app->hEditInText, g_app->hEditOutText, wIn, wOut);
   } else {
     ClearRichEditFormatting(g_app->hEditInText);
@@ -1590,28 +1734,30 @@ void RunTextConvert(bool force) {
   double convSec = ms / 1000.0;
   double totalSec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
   wchar_t status[192];
+  std::wstring szStr = FormatBytesWithCommasW(inUtf8.size()) + L" bytes ("
+                       + FormatBytesCompactW(inUtf8.size()) + L")";
   if (showCand && inUtf8.size() > kSegViewMaxBytes) {
     if (g_app->settings.uiLang == UiLang::En) {
-      swprintf(status, 192, L"Mode: %S | %.2f s (Candidates >200 KB skipped)", cfgId.c_str(), totalSec);
+      swprintf(status, 192, L"Mode: %S | %s | %.2f s (Candidates >200 KB skipped)", cfgId.c_str(), szStr.c_str(), totalSec);
     } else if (g_app->settings.uiLang == UiLang::ZhCn) {
-      swprintf(status, 192, L"模式：%S ｜ %.2f 秒（超过 200 KB 略过候选字）", cfgId.c_str(), totalSec);
+      swprintf(status, 192, L"模式：%S ｜ %s ｜ %.2f 秒（超过 200 KB 略过候选字）", cfgId.c_str(), szStr.c_str(), totalSec);
     } else {
-      swprintf(status, 192, L"模式：%S ｜ %.2f 秒（超過 200 KB 略過候選字）", cfgId.c_str(), totalSec);
+      swprintf(status, 192, L"模式：%S ｜ %s ｜ %.2f 秒（超過 200 KB 略過候選字）", cfgId.c_str(), szStr.c_str(), totalSec);
     }
   } else if (showCand) {
     if (g_app->settings.uiLang == UiLang::En) {
-      swprintf(status, 192, L"%S | %.2f s | %zu candidate(s)", cfgId.c_str(), totalSec, g_app->outCandidates.size());
+      swprintf(status, 192, L"%S | %s | %.2f s | %zu candidate(s)", cfgId.c_str(), szStr.c_str(), totalSec, g_app->outCandidates.size());
     } else if (g_app->settings.uiLang == UiLang::ZhCn) {
-      swprintf(status, 192, L"%S ｜ %.2f 秒 ｜ %zu 处候选字", cfgId.c_str(), totalSec, g_app->outCandidates.size());
+      swprintf(status, 192, L"%S ｜ %s ｜ %.2f 秒 ｜ %zu 处候选字", cfgId.c_str(), szStr.c_str(), totalSec, g_app->outCandidates.size());
     } else {
-      swprintf(status, 192, L"%S ｜ %.2f 秒 ｜ %zu 處候選字", cfgId.c_str(), totalSec, g_app->outCandidates.size());
+      swprintf(status, 192, L"%S ｜ %s ｜ %.2f 秒 ｜ %zu 處候選字", cfgId.c_str(), szStr.c_str(), totalSec, g_app->outCandidates.size());
     }
   } else if (g_app->settings.uiLang == UiLang::En) {
-    swprintf(status, 192, L"Mode: %S | %zu chars | %.2f s (Total %.2f s)", cfgId.c_str(), wIn.size(), convSec, totalSec);
+    swprintf(status, 192, L"Mode: %S | %s | %.2f s (Total %.2f s)", cfgId.c_str(), szStr.c_str(), convSec, totalSec);
   } else if (g_app->settings.uiLang == UiLang::ZhCn) {
-    swprintf(status, 192, L"模式：%S ｜ 输入 %zu 字 ｜ 转换 %.2f 秒（含界面 %.2f 秒）", cfgId.c_str(), wIn.size(), convSec, totalSec);
+    swprintf(status, 192, L"模式：%S ｜ %s ｜ 转换 %.2f 秒（含界面 %.2f 秒）", cfgId.c_str(), szStr.c_str(), convSec, totalSec);
   } else {
-    swprintf(status, 192, L"模式：%S ｜ 輸入 %zu 字 ｜ 轉換 %.2f 秒（含介面 %.2f 秒）", cfgId.c_str(), wIn.size(), convSec, totalSec);
+    swprintf(status, 192, L"模式：%S ｜ %s ｜ 轉換 %.2f 秒（含介面 %.2f 秒）", cfgId.c_str(), szStr.c_str(), convSec, totalSec);
   }
   SetWindowTextW(g_app->hLblTextStatus, status);
 }
@@ -1650,20 +1796,20 @@ bool TryPastePlainTextChecked(HWND hEdit, HWND hOwner) {
   CloseClipboard();
   if (fmt == 0) return false;  // Clipboard has no plain text (e.g. image/screenshot only) -> silently ignore
 
-  if (bytes > kTextPasteMaxBytes) {  // > 4 MB
+  if (bytes > kTextPasteMaxBytes) {  // > 16 MB
     double mb = static_cast<double>(bytes) / (1024.0 * 1024.0);
     wchar_t msg[320];
     if (g_app->settings.uiLang == UiLang::En) {
       swprintf(msg, 320,
-               L"Clipboard text is ~%.1f MB, exceeding the 4 MB limit.\r\n"
+               L"Clipboard text is ~%.1f MB, exceeding the 16 MB limit.\r\n"
                L"Please use the File Convert tab to convert as a file.", mb);
     } else if (g_app->settings.uiLang == UiLang::ZhCn) {
       swprintf(msg, 320,
-               L"剪贴板内容约 %.1f MB，超过文字转换上限（4 MB）。\r\n"
+               L"剪贴板内容约 %.1f MB，超过文字转换上限（16 MB）。\r\n"
                L"请改用“文件转换”标签，以文件方式进行转换。", mb);
     } else {
       swprintf(msg, 320,
-               L"剪貼簿內容約 %.1f MB，超過文字轉換上限（4 MB）。\r\n"
+               L"剪貼簿內容約 %.1f MB，超過文字轉換上限（16 MB）。\r\n"
                L"請改用「檔案轉換」分頁，以檔案方式進行轉換。", mb);
     }
     MessageBoxW(hOwner, msg, L"OpenCC Plus", MB_OK | MB_ICONINFORMATION);
@@ -1894,8 +2040,15 @@ void PreviewSelectedFile() {
       ten.push_back(w[i]);
     }
   }
-  std::wstring lbl = std::wstring(s.previewTitle) + L" · " + Utf8ToWide(EncodingName(eff));
+  std::wstring lbl = std::wstring(s.previewTitle) + L" \x2027 " + Utf8ToWide(EncodingName(eff));
   if (det.hasBom && eff == det.encoding) lbl += L" (BOM)";
+  WIN32_FILE_ATTRIBUTE_DATA fad{};
+  if (GetFileAttributesExW(Utf8ToWide(path).c_str(), GetFileExInfoStandard, &fad)) {
+    uint64_t fsize = (static_cast<uint64_t>(fad.nFileSizeHigh) << 32) | fad.nFileSizeLow;
+    std::wstring dt = FormatFileTimeShortW(fad.ftLastWriteTime);
+    lbl += L" \x2027 " + FormatBytesWithCommasW(fsize) + L" bytes";
+    if (!dt.empty()) lbl += L" | " + dt;
+  }
   SetWindowTextW(g_app->hLblPreview, lbl.c_str());
   SetWindowTextW(g_app->hEditPreview, ten.c_str());
 }
@@ -1940,15 +2093,24 @@ void UpdateFileSelectionStatus() {
   SetWindowTextW(g_app->hLblFileStatus, buf);
 }
 
-void AddFilePath(const std::string& path, bool selectAdded) {
-  if (!IsRegularFileUtf8(path)) return;
+void AddFilePath(const std::string& path, bool selectAdded, uint64_t fsize = 0, FILETIME mtime = {}, bool hasMeta = false) {
+  if (!hasMeta && !IsRegularFileUtf8(path)) return;
   for (size_t i = 0; i < g_app->filePaths.size(); ++i) {
     if (PathsMatch(g_app->filePaths[i], path)) {
       if (selectAdded) SendMessageW(g_app->hListFiles, LB_SETSEL, TRUE, static_cast<LPARAM>(i));
       return;
     }
   }
+  if (!hasMeta) {
+    WIN32_FILE_ATTRIBUTE_DATA fad{};
+    if (GetFileAttributesExW(Utf8ToWide(path).c_str(), GetFileExInfoStandard, &fad)) {
+      fsize = (static_cast<uint64_t>(fad.nFileSizeHigh) << 32) | fad.nFileSizeLow;
+      mtime = fad.ftLastWriteTime;
+    }
+  }
   g_app->filePaths.push_back(path);
+  g_app->fileSizes.push_back(fsize);
+  g_app->fileMtimes.push_back(mtime);
   std::wstring base = Utf8ToWide(BaseNameUtf8(path));
   int idx = static_cast<int>(SendMessageW(g_app->hListFiles, LB_ADDSTRING, 0,
                                           reinterpret_cast<LPARAM>(base.c_str())));
@@ -1963,11 +2125,18 @@ void ScanCurrentDirFiles() {
   if (dir.empty()) return;
   g_app->currentDir = dir;
   g_app->filePaths.clear();
+  g_app->fileSizes.clear();
+  g_app->fileMtimes.clear();
   SendMessageW(g_app->hListFiles, LB_RESETCONTENT, 0, 0);
 
   auto exts = ParseExtList(g_app->settings.fileExts);
   std::set<std::string> extSet(exts.begin(), exts.end());
-  std::vector<std::string> found;
+  struct FoundEntry {
+    std::string path;
+    uint64_t size;
+    FILETIME mtime;
+  };
+  std::vector<FoundEntry> found;
 
   std::wstring pat = Utf8ToWide(dir + "\\*");
   WIN32_FIND_DATAW fd{};
@@ -1980,13 +2149,16 @@ void ScanCurrentDirFiles() {
       if (dot == std::string::npos) continue;
       std::string ext = ToLowerAscii(name.substr(dot));
       if (extSet.count(ext)) {
-        found.push_back(dir + "\\" + name);
+        uint64_t fsz = (static_cast<uint64_t>(fd.nFileSizeHigh) << 32) | fd.nFileSizeLow;
+        found.push_back({dir + "\\" + name, fsz, fd.ftLastWriteTime});
       }
     } while (FindNextFileW(h, &fd));
     FindClose(h);
   }
-  std::sort(found.begin(), found.end());
-  for (const auto& p : found) AddFilePath(p, false);
+  std::sort(found.begin(), found.end(), [](const FoundEntry& a, const FoundEntry& b) {
+    return a.path < b.path;
+  });
+  for (const auto& e : found) AddFilePath(e.path, false, e.size, e.mtime, true);
   if (!g_app->filePaths.empty() && g_app->droppedBatchFiles.empty()) {
     SendMessageW(g_app->hListFiles, LB_SETSEL, TRUE, 0);
     SendMessageW(g_app->hListFiles, LB_SETCARETINDEX, 0, FALSE);
@@ -2369,8 +2541,8 @@ void LayoutControls(int w, int h) {
 
     int midY = rowY + S(40);
     int midH = std::max(S(160), bodyH - S(150));
-    int leftW = cw * 42 / 100;
     int gap = S(12);
+    int leftW = (cw - gap) / 2;
     int rightX = m + leftW + gap;
     int rightW = cw - leftW - gap;
     MoveWindow(g_app->hLblFileList, m, midY, leftW, S(22), TRUE);
@@ -2397,7 +2569,7 @@ void LayoutControls(int w, int h) {
     int edY = ty + S(34);
     int edH = std::max(S(140), bodyH - S(116) - (showSeg ? segH + S(8) : 0));
 
-    MoveWindow(g_app->hLblInText, m, ty + S(6), S(140), S(22), TRUE);
+    MoveWindow(g_app->hLblInText, m, ty + S(6), S(300), S(22), TRUE);
     MoveWindow(g_app->hBtnClearIn, m + halfW - S(68), ty, S(68), S(28), TRUE);
     MoveWindow(g_app->hBtnCopyIn, m + halfW - S(142), ty, S(68), S(28), TRUE);
     MoveWindow(g_app->hBtnPasteIn, m + halfW - S(216), ty, S(68), S(28), TRUE);
@@ -2447,7 +2619,7 @@ void DrawOwnerButton(const DRAWITEMSTRUCT* dis) {
   if (dis->CtlID == ID_TAB_FILES || dis->CtlID == ID_TAB_TEXT) {
     bool isFiles = (dis->CtlID == ID_TAB_FILES);
     bool active = isFiles ? (g_app->activeTab == 0) : (g_app->activeTab == 1);
-    const ThemeColors& tabTh = isFiles ? kThemeFiles : kThemeText;
+    const ThemeColors& tabTh = isFiles ? CurFileTheme() : kThemeText;
     bg = active ? tabTh.accentSoft : th.panel;
     fg = active ? tabTh.accent : th.muted;
     border = active ? tabTh.accentBorder : th.border;
@@ -2566,11 +2738,26 @@ void DrawFileListItem(const DRAWITEMSTRUCT* dis) {
     std::wstring text(static_cast<size_t>(len) + 1, L'\0');
     SendMessageW(dis->hwndItem, LB_GETTEXT, dis->itemID, reinterpret_cast<LPARAM>(text.data()));
     text.resize(static_cast<size_t>(len));
-    rc.left += S(6);
     SetBkMode(hdc, TRANSPARENT);
-    SetTextColor(hdc, fg);
     HGDIOBJ oldF = SelectObject(hdc, g_app->fontUi);
-    DrawTextW(hdc, text.c_str(), -1, &rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+
+    int sizeColW = S(68);
+    RECT nameRc = rc;
+    nameRc.left += S(6);
+    nameRc.right = std::max(nameRc.left + S(40), rc.right - sizeColW - S(8));
+    SetTextColor(hdc, fg);
+    DrawTextW(hdc, text.c_str(), -1, &nameRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+
+    if (dis->itemID < g_app->fileSizes.size()) {
+      std::wstring szText = FormatBytesCompactW(g_app->fileSizes[dis->itemID]);
+      RECT szRc = rc;
+      szRc.left = nameRc.right + S(4);
+      szRc.right -= S(6);
+      SetTextColor(hdc, sel ? RGB(0xEE, 0xF5, 0xFF) : (isFreshOut ? RGB(0x2E, 0x7D, 0x32) : CurTheme().muted));
+      HGDIOBJ oldSzF = SelectObject(hdc, g_app->fontSmall);
+      DrawTextW(hdc, szText.c_str(), -1, &szRc, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+      SelectObject(hdc, oldSzF);
+    }
     SelectObject(hdc, oldF);
   }
 }
@@ -2647,6 +2834,7 @@ LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         CheckRadioButton(hwnd, ID_SET_THR_AUTOM2, ID_SET_THR_SINGLE, ID_SET_THR_AUTOM2);
         SendDlgItemMessageW(hwnd, ID_SET_KEEP_EOL, BM_SETCHECK, BST_CHECKED, 0);
         CheckRadioButton(hwnd, ID_SET_CHUNK_256, ID_SET_CHUNK_1024, ID_SET_CHUNK_512);
+        CheckRadioButton(hwnd, ID_SET_THEME_A, ID_SET_THEME_C, ID_SET_THEME_C);
         SetDlgItemTextW(hwnd, ID_SET_EXTS, L"txt, text, log, md, srt");
         SendDlgItemMessageW(hwnd, ID_SET_WRITE_LOG, BM_SETCHECK, BST_UNCHECKED, 0);
         return 0;
@@ -2687,11 +2875,21 @@ LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (IsDlgButtonChecked(hwnd, ID_SET_CHUNK_256) == BST_CHECKED) st.chunkKb = 256;
         else if (IsDlgButtonChecked(hwnd, ID_SET_CHUNK_1024) == BST_CHECKED) st.chunkKb = 1024;
         else st.chunkKb = 512;
+        if (IsDlgButtonChecked(hwnd, ID_SET_THEME_A) == BST_CHECKED) st.fileTheme = 0;
+        else if (IsDlgButtonChecked(hwnd, ID_SET_THEME_C) == BST_CHECKED) st.fileTheme = 2;
+        else st.fileTheme = 1;
         st.fileExts = NormalizeExtCsv(extUtf8);
         st.writeLog = (SendDlgItemMessageW(hwnd, ID_SET_WRITE_LOG, BM_GETCHECK, 0, 0) == BST_CHECKED);
 
         g_app->settings = st;
         SaveGuiSettings(st);
+        if (g_app->brBgFiles) DeleteObject(g_app->brBgFiles);
+        if (g_app->brPanel) DeleteObject(g_app->brPanel);
+        g_app->brBgFiles = CreateSolidBrush(CurFileTheme().bg);
+        g_app->brPanel = CreateSolidBrush(CurFileTheme().panel);
+        SetClassLongPtrW(g_app->hwnd, GCLP_HBRBACKGROUND, reinterpret_cast<LONG_PTR>(CurBgBrush()));
+        RedrawWindow(g_app->hwnd, nullptr, nullptr,
+                     RDW_ERASE | RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
         if (g_app->hChkWriteLogMain) {
           SendMessageW(g_app->hChkWriteLogMain, BM_SETCHECK, st.writeLog ? BST_CHECKED : BST_UNCHECKED, 0);
         }
@@ -2732,7 +2930,7 @@ void ShowSettingsDialog() {
     registered = true;
   }
   const auto& s = SStr();
-  RECT wr{0, 0, S(620), S(486)};
+  RECT wr{0, 0, S(620), S(552)};
   DWORD dStyle = WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE;
   DWORD dEx = WS_EX_DLGMODALFRAME;
   AdjustWindowRectEx(&wr, dStyle, FALSE, dEx);
@@ -2757,53 +2955,61 @@ void ShowSettingsDialog() {
   };
   const auto& st = g_app->settings;
 
-  HWND hTofu = mk(L"BUTTON", s.setTofu, BS_AUTOCHECKBOX, 22, 14, 576, 26, ID_SET_TOFU);
-  SendMessageW(hTofu, BM_SETCHECK, st.includeTofu ? BST_CHECKED : BST_UNCHECKED, 0);
-
-  mk(L"BUTTON", s.setNormGroup, BS_GROUPBOX, 22, 48, 576, 58, 0);
-  mk(L"BUTTON", s.setNormDef, BS_AUTORADIOBUTTON | WS_GROUP, 38, 72, 170, 24, ID_SET_NORM_DEF);
-  mk(L"BUTTON", s.setNormOn, BS_AUTORADIOBUTTON, 224, 72, 170, 24, ID_SET_NORM_ON);
-  mk(L"BUTTON", s.setNormOff, BS_AUTORADIOBUTTON, 410, 72, 170, 24, ID_SET_NORM_OFF);
+  mk(L"BUTTON", s.setNormGroup, BS_GROUPBOX, 22, 14, 576, 58, 0);
+  mk(L"BUTTON", s.setNormDef, BS_AUTORADIOBUTTON | WS_GROUP, 38, 38, 170, 24, ID_SET_NORM_DEF);
+  mk(L"BUTTON", s.setNormOn, BS_AUTORADIOBUTTON, 224, 38, 170, 24, ID_SET_NORM_ON);
+  mk(L"BUTTON", s.setNormOff, BS_AUTORADIOBUTTON, 410, 38, 170, 24, ID_SET_NORM_OFF);
   int normChk = (st.normOverride == NormOverride::ForceOn) ? ID_SET_NORM_ON
                 : (st.normOverride == NormOverride::ForceOff) ? ID_SET_NORM_OFF : ID_SET_NORM_DEF;
   CheckRadioButton(dlg, ID_SET_NORM_DEF, ID_SET_NORM_OFF, normChk);
 
-  mk(L"BUTTON", s.setSegGroup, BS_GROUPBOX, 22, 114, 576, 58, 0);
-  mk(L"BUTTON", s.setSegDef, BS_AUTORADIOBUTTON | WS_GROUP, 38, 138, 170, 24, ID_SET_SEG_DEF);
-  mk(L"BUTTON", s.setSegJieba, BS_AUTORADIOBUTTON, 224, 138, 170, 24, ID_SET_SEG_JIEBA);
-  mk(L"BUTTON", s.setSegMmseg, BS_AUTORADIOBUTTON, 410, 138, 170, 24, ID_SET_SEG_MMSEG);
+  mk(L"BUTTON", s.setSegGroup, BS_GROUPBOX, 22, 80, 576, 58, 0);
+  mk(L"BUTTON", s.setSegDef, BS_AUTORADIOBUTTON | WS_GROUP, 38, 104, 170, 24, ID_SET_SEG_DEF);
+  mk(L"BUTTON", s.setSegJieba, BS_AUTORADIOBUTTON, 224, 104, 170, 24, ID_SET_SEG_JIEBA);
+  mk(L"BUTTON", s.setSegMmseg, BS_AUTORADIOBUTTON, 410, 104, 170, 24, ID_SET_SEG_MMSEG);
   int segChk = (st.segOverride == SegOverride::ForceJieba) ? ID_SET_SEG_JIEBA
                : (st.segOverride == SegOverride::ForceMmseg) ? ID_SET_SEG_MMSEG : ID_SET_SEG_DEF;
   CheckRadioButton(dlg, ID_SET_SEG_DEF, ID_SET_SEG_MMSEG, segChk);
 
-  mk(L"BUTTON", s.setThrGroup, BS_GROUPBOX, 22, 180, 576, 58, 0);
-  mk(L"BUTTON", s.setThrAutoM2, BS_AUTORADIOBUTTON | WS_GROUP, 38, 204, 218, 24, ID_SET_THR_AUTOM2);
-  mk(L"BUTTON", s.setThrAll, BS_AUTORADIOBUTTON, 268, 204, 148, 24, ID_SET_THR_ALL);
-  mk(L"BUTTON", s.setThrSingle, BS_AUTORADIOBUTTON, 424, 204, 160, 24, ID_SET_THR_SINGLE);
+  mk(L"BUTTON", s.setThrGroup, BS_GROUPBOX, 22, 146, 576, 58, 0);
+  mk(L"BUTTON", s.setThrAutoM2, BS_AUTORADIOBUTTON | WS_GROUP, 38, 170, 218, 24, ID_SET_THR_AUTOM2);
+  mk(L"BUTTON", s.setThrAll, BS_AUTORADIOBUTTON, 268, 170, 148, 24, ID_SET_THR_ALL);
+  mk(L"BUTTON", s.setThrSingle, BS_AUTORADIOBUTTON, 424, 170, 160, 24, ID_SET_THR_SINGLE);
   int thrChk = (st.threadMode == ThreadMode::All) ? ID_SET_THR_ALL
                : (st.threadMode == ThreadMode::Single) ? ID_SET_THR_SINGLE : ID_SET_THR_AUTOM2;
   CheckRadioButton(dlg, ID_SET_THR_AUTOM2, ID_SET_THR_SINGLE, thrChk);
 
-  mk(L"BUTTON", s.setChunkLbl, BS_GROUPBOX, 22, 246, 576, 58, 0);
-  mk(L"BUTTON", s.setChunk256, BS_AUTORADIOBUTTON | WS_GROUP, 38, 270, 176, 24, ID_SET_CHUNK_256);
-  mk(L"BUTTON", s.setChunk512, BS_AUTORADIOBUTTON, 222, 270, 160, 24, ID_SET_CHUNK_512);
-  mk(L"BUTTON", s.setChunk1024, BS_AUTORADIOBUTTON, 390, 270, 198, 24, ID_SET_CHUNK_1024);
+  mk(L"BUTTON", s.setChunkLbl, BS_GROUPBOX, 22, 212, 576, 58, 0);
+  mk(L"BUTTON", s.setChunk256, BS_AUTORADIOBUTTON | WS_GROUP, 38, 236, 176, 24, ID_SET_CHUNK_256);
+  mk(L"BUTTON", s.setChunk512, BS_AUTORADIOBUTTON, 222, 236, 160, 24, ID_SET_CHUNK_512);
+  mk(L"BUTTON", s.setChunk1024, BS_AUTORADIOBUTTON, 390, 236, 198, 24, ID_SET_CHUNK_1024);
   int chunkChk = (st.chunkKb <= 384) ? ID_SET_CHUNK_256
                  : (st.chunkKb >= 768) ? ID_SET_CHUNK_1024 : ID_SET_CHUNK_512;
   CheckRadioButton(dlg, ID_SET_CHUNK_256, ID_SET_CHUNK_1024, chunkChk);
 
-  HWND hEol = mk(L"BUTTON", s.setKeepEol, BS_AUTOCHECKBOX, 22, 314, 576, 26, ID_SET_KEEP_EOL);
+  mk(L"BUTTON", s.setThemeGroup, BS_GROUPBOX, 22, 278, 576, 58, 0);
+  mk(L"BUTTON", s.setThemeA, BS_AUTORADIOBUTTON | WS_GROUP, 38, 302, 160, 24, ID_SET_THEME_A);
+  mk(L"BUTTON", s.setThemeB, BS_AUTORADIOBUTTON, 204, 302, 168, 24, ID_SET_THEME_B);
+  mk(L"BUTTON", s.setThemeC, BS_AUTORADIOBUTTON, 378, 302, 212, 24, ID_SET_THEME_C);
+  int themeChk = (st.fileTheme == 0) ? ID_SET_THEME_A
+                 : (st.fileTheme == 1) ? ID_SET_THEME_B : ID_SET_THEME_C;
+  CheckRadioButton(dlg, ID_SET_THEME_A, ID_SET_THEME_C, themeChk);
+
+  HWND hTofu = mk(L"BUTTON", s.setTofu, BS_AUTOCHECKBOX, 22, 346, 576, 26, ID_SET_TOFU);
+  SendMessageW(hTofu, BM_SETCHECK, st.includeTofu ? BST_CHECKED : BST_UNCHECKED, 0);
+
+  HWND hEol = mk(L"BUTTON", s.setKeepEol, BS_AUTOCHECKBOX, 22, 378, 576, 26, ID_SET_KEEP_EOL);
   SendMessageW(hEol, BM_SETCHECK, st.keepEol ? BST_CHECKED : BST_UNCHECKED, 0);
 
-  mk(L"STATIC", s.setExtLbl, 0, 22, 354, 346, 24, 0);
-  mk(L"EDIT", Utf8ToWide(st.fileExts).c_str(), WS_BORDER | ES_AUTOHSCROLL, 374, 350, 224, 28, ID_SET_EXTS);
+  mk(L"STATIC", s.setExtLbl, 0, 22, 418, 346, 24, 0);
+  mk(L"EDIT", Utf8ToWide(st.fileExts).c_str(), WS_BORDER | ES_AUTOHSCROLL, 374, 414, 224, 28, ID_SET_EXTS);
 
-  HWND hLog = mk(L"BUTTON", s.setWriteLog, BS_AUTOCHECKBOX, 22, 392, 500, 26, ID_SET_WRITE_LOG);
+  HWND hLog = mk(L"BUTTON", s.setWriteLog, BS_AUTOCHECKBOX, 22, 456, 500, 26, ID_SET_WRITE_LOG);
   SendMessageW(hLog, BM_SETCHECK, st.writeLog ? BST_CHECKED : BST_UNCHECKED, 0);
 
-  mk(L"BUTTON", s.setReset, 0, 22, 438, 146, 32, ID_SET_RESET);
-  mk(L"BUTTON", s.setSave, BS_DEFPUSHBUTTON, 406, 438, 92, 32, ID_SET_OK);
-  mk(L"BUTTON", s.setCancel, 0, 506, 438, 92, 32, ID_SET_CANCEL);
+  mk(L"BUTTON", s.setReset, 0, 22, 502, 146, 32, ID_SET_RESET);
+  mk(L"BUTTON", s.setSave, BS_DEFPUSHBUTTON, 406, 502, 92, 32, ID_SET_OK);
+  mk(L"BUTTON", s.setCancel, 0, 506, 502, 92, 32, ID_SET_CANCEL);
 }
 
 LRESULT CALLBACK HelpWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -3134,6 +3340,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         SetTextColor(hdc, hCtrl == g_app->hLblSealHint ? kColWarnText : th.text);
         return reinterpret_cast<LRESULT>(g_app->brPanel);
       }
+      SetBkMode(hdc, TRANSPARENT);
       SetBkColor(hdc, th.bg);
       bool muted = (hCtrl == g_app->hLblVerLeft || hCtrl == g_app->hLblOpenccVer ||
                     hCtrl == g_app->hLblFileStatus || hCtrl == g_app->hLblTextStatus ||
@@ -3269,6 +3476,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       int code = HIWORD(wp);
 
       if (id == ID_EDIT_IN_TEXT && code == EN_CHANGE && !g_app->updatingTextOut) {
+        UpdateSegViewAvailability();
         if (SendMessageW(g_app->hChkLive, BM_GETCHECK, 0, 0) == BST_CHECKED) {
           SetTimer(hwnd, kTimerLiveConvert, 180, nullptr);
         }
@@ -3443,6 +3651,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             SetRichEditPlainText(g_app->hEditSegView, L"");
           }
           g_app->updatingTextOut = false;
+          UpdateSegViewAvailability();
           SetWindowTextW(g_app->hLblTextStatus, SStr().textCleared);
           break;
         case ID_BTN_COPY_OUT:
@@ -3556,9 +3765,9 @@ int RunGuiApp(HINSTANCE hInstance) {
   ScanConfigs();
   state.openccVersionLabel = ProbeOpenccVersionReadOnly(state.exeDir, state.searchDirs);
 
-  state.brBgFiles = CreateSolidBrush(kThemeFiles.bg);
+  state.brBgFiles = CreateSolidBrush(CurFileTheme().bg);
   state.brBgText = CreateSolidBrush(kThemeText.bg);
-  state.brPanel = CreateSolidBrush(kThemeFiles.panel);
+  state.brPanel = CreateSolidBrush(CurFileTheme().panel);
 
   auto mkFont = [&](int pt, int weight, const wchar_t* face) {
     return CreateFontW(-MulDiv(pt, state.dpi, 72), 0, 0, 0, weight, FALSE, FALSE, FALSE,
