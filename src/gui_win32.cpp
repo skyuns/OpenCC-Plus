@@ -17,6 +17,8 @@
 #include <shellapi.h>
 #include <shlwapi.h>
 #include <uxtheme.h>
+#include <d2d1.h>
+#include <dwrite.h>
 
 #include <algorithm>
 #include <atomic>
@@ -39,24 +41,27 @@
 #include "platform_io.hpp"
 #include "stream_engine.hpp"
 #include "utf8_util.hpp"
+#include "virtual_text_buffer.hpp"
 
 namespace opencc_plus {
 namespace {
 
-constexpr const wchar_t* kAppVerW = L"0.0.5.3";
+constexpr const wchar_t* kAppVerW = L"0.0.5.4";
 constexpr const wchar_t* kGitHubUrl = L"https://github.com/skyuns/OpenCC-Plus";
 constexpr int IDI_APPICON = 101;
 constexpr size_t kLiveConvertMaxChars = 200 * 1024;
-constexpr size_t kTextPasteMaxBytes = 16 * 1024 * 1024;
+constexpr size_t kTextPasteMaxBytes = 256 * 1024 * 1024;
 constexpr size_t kDiffMaxBytes = 200 * 1024;
 constexpr size_t kSegViewMaxBytes = 200 * 1024;
 constexpr size_t kCandMaxBytes = 200 * 1024;
 constexpr size_t kDiffMaxChars = 200 * 1024;
+constexpr size_t kDiffSliceMaxChars = 16 * 1024;
 constexpr int kMruCount = 6;
 
 constexpr UINT_PTR kTimerLiveConvert = 1;
 constexpr UINT_PTR kTimerCopyResetLeft = 2;
 constexpr UINT_PTR kTimerCopyResetRight = 3;
+constexpr UINT_PTR kTimerVirtualSync = 4;
 
 constexpr UINT WM_APP_PROGRESS = WM_APP + 10;
 constexpr UINT WM_APP_CONVERT_DONE = WM_APP + 11;
@@ -419,6 +424,10 @@ enum CtrlId {
   ID_CHK_CANDIDATES,
   ID_EDIT_SEG_VIEW,
   ID_LBL_TEXT_STATUS,
+  ID_SCROLL_IN = 1320,
+  ID_SCROLL_OUT = 1321,
+  ID_CB_OUT_FONT = 1322,
+  ID_SEAL_VIEW = 1323,
 
   // Footer
   ID_LINK_GITHUB = 1401,
@@ -465,6 +474,7 @@ struct GuiSettings {
   bool writeLog = false;
   UiLang uiLang = UiLang::ZhTw;
   std::string fileExts = ".txt,.text,.log,.md,.srt";
+  std::string outFont;  // empty = default UI font
   std::vector<std::string> mruModes;
 };
 
@@ -556,6 +566,20 @@ struct AppState {
   HWND hLblOutText = nullptr, hBtnCopyOut = nullptr, hBtnSwapText = nullptr, hEditOutText = nullptr;
   HWND hChkLive = nullptr, hBtnConvertNow = nullptr, hChkDiff = nullptr, hChkSegView = nullptr, hChkCandidates = nullptr;
   HWND hEditSegView = nullptr, hLblTextStatus = nullptr;
+  HWND hScrollIn = nullptr, hScrollOut = nullptr;
+  HWND hCbOutFont = nullptr;
+  std::vector<std::wstring> outFontList;
+  HWND hSealView = nullptr;
+  bool sealViewActive = false;
+  std::wstring sealViewText;
+  int sealScrollY = 0;
+  int sealContentH = 0;
+  ID2D1Factory* d2dFactory = nullptr;
+  IDWriteFactory* dwFactory = nullptr;
+  ID2D1HwndRenderTarget* sealRt = nullptr;
+  ID2D1SolidColorBrush* sealBrush = nullptr;
+  IDWriteTextFormat* sealBaseFmt = nullptr;
+  IDWriteTextLayout* sealLayout = nullptr;
 
   // Footer
   HWND hLblVerLeft = nullptr, hLinkGithub = nullptr, hLblOpenccVer = nullptr;
@@ -580,6 +604,10 @@ struct AppState {
   std::string textEngineKey;
   std::string textEngineError;
   bool updatingTextOut = false;
+  bool inHasDiffStyle = false;
+  bool outHasStyle = false;
+  VirtualTextBuffer inBuf;
+  VirtualTextBuffer outBuf;
   std::vector<GuiCandidateSpan> outCandidates;
 };
 
@@ -763,6 +791,10 @@ void LoadGuiSettings(GuiSettings& st) {
   GetPrivateProfileStringW(L"UI", L"FileExts", L".txt,.text,.log,.md,.srt", extBuf, 512, ini.c_str());
   st.fileExts = NormalizeExtCsv(WideToUtf8(extBuf));
 
+  wchar_t outFontBuf[128] = {};
+  GetPrivateProfileStringW(L"UI", L"OutFont", L"", outFontBuf, 128, ini.c_str());
+  st.outFont = WideToUtf8(outFontBuf);
+
   wchar_t mruBuf[512] = {};
   GetPrivateProfileStringW(L"UI", L"MruModes", L"", mruBuf, 512, ini.c_str());
   st.mruModes.clear();
@@ -802,6 +834,7 @@ void SaveGuiSettings(const GuiSettings& st) {
   putInt(L"UI", L"WriteLog", st.writeLog ? 1 : 0);
   putInt(L"UI", L"Language", static_cast<int>(st.uiLang));
   WritePrivateProfileStringW(L"UI", L"FileExts", Utf8ToWide(st.fileExts).c_str(), ini.c_str());
+  WritePrivateProfileStringW(L"UI", L"OutFont", Utf8ToWide(st.outFont).c_str(), ini.c_str());
 
   std::string mruCsv;
   for (size_t i = 0; i < st.mruModes.size() && i < kMruCount; ++i) {
@@ -1081,6 +1114,7 @@ bool CurrentModeUsesJieba() {
 
 size_t FastTextInputBytesEstimate() {
   if (!g_app || !g_app->hEditInText) return 0;
+  if (g_app->inBuf.active) return g_app->inBuf.utf8Bytes;
   GETTEXTLENGTHEX gtl{};
   gtl.flags = GTL_NUMCHARS;
   gtl.codepage = 1200;  // UTF-16LE
@@ -1110,11 +1144,16 @@ void UpdateSegViewAvailability() {
   if (!g_app) return;
   size_t estBytes = FastTextInputBytesEstimate();
   if (g_app->hLblInText) {
-    GETTEXTLENGTHEX gtl{};
-    gtl.flags = GTL_NUMCHARS;
-    gtl.codepage = 1200;
-    LRESULT charLen = SendMessageW(g_app->hEditInText, EM_GETTEXTLENGTHEX, reinterpret_cast<WPARAM>(&gtl), 0);
-    size_t nChars = (charLen > 0) ? static_cast<size_t>(charLen) : 0;
+    size_t nChars = 0;
+    if (g_app->inBuf.active) {
+      nChars = g_app->inBuf.fullText.size();
+    } else {
+      GETTEXTLENGTHEX gtl{};
+      gtl.flags = GTL_NUMCHARS;
+      gtl.codepage = 1200;
+      LRESULT charLen = SendMessageW(g_app->hEditInText, EM_GETTEXTLENGTHEX, reinterpret_cast<WPARAM>(&gtl), 0);
+      nChars = (charLen > 0) ? static_cast<size_t>(charLen) : 0;
+    }
     std::wstring lbl = SStr().inTextTitle;
     if (g_app->settings.uiLang == UiLang::En) {
       lbl += L" \x2027 " + FormatBytesWithCommasW(nChars) + L" chars";
@@ -1124,10 +1163,10 @@ void UpdateSegViewAvailability() {
     SetWindowTextW(g_app->hLblInText, lbl.c_str());
     InvalidateRect(g_app->hLblInText, nullptr, TRUE);
   }
-  bool canLive = (estBytes <= kLiveConvertMaxChars);
-  bool canDiff = (estBytes <= kDiffMaxBytes);
-  bool canCand = (estBytes <= kCandMaxBytes);
-  bool canSeg = CurrentModeUsesJieba() && (estBytes <= kSegViewMaxBytes);
+  bool canLive = !g_app->inBuf.active && (estBytes <= kLiveConvertMaxChars);
+  bool canDiff = !g_app->inBuf.active && (estBytes <= kDiffMaxBytes);
+  bool canCand = !g_app->inBuf.active && (estBytes <= kCandMaxBytes);
+  bool canSeg = !g_app->inBuf.active && CurrentModeUsesJieba() && (estBytes <= kSegViewMaxBytes);
 
   if (g_app->hChkLive) {
     EnableWindow(g_app->hChkLive, canLive ? TRUE : FALSE);
@@ -1332,47 +1371,468 @@ std::string MakeUniqueOutPath(const std::string& inPath, const std::string& cfgI
   return candidate;
 }
 
-std::string ReadRichEditUtf8(HWND hEdit) {
-  int len = GetWindowTextLengthW(hEdit);
-  if (len <= 0) return "";
-  std::wstring w(static_cast<size_t>(len) + 1, L'\0');
+std::wstring ReadRichEditWide(HWND hEdit, bool useCrlf) {
+  if (!hEdit) return L"";
+  GETTEXTLENGTHEX gtl{};
+  gtl.flags = GTL_NUMCHARS | (useCrlf ? GTL_USECRLF : GTL_DEFAULT);
+  gtl.codepage = 1200;
+  LRESULT len = SendMessageW(hEdit, EM_GETTEXTLENGTHEX, reinterpret_cast<WPARAM>(&gtl), 0);
+  if (len <= 0) return L"";
+  std::wstring w(static_cast<size_t>(len) + 2, L'\0');
   GETTEXTEX gt{};
   gt.cb = static_cast<DWORD>(w.size() * sizeof(wchar_t));
-  gt.flags = GT_DEFAULT;
+  gt.flags = useCrlf ? GT_USECRLF : GT_DEFAULT;
   gt.codepage = 1200;
   LRESULT got = SendMessageW(hEdit, EM_GETTEXTEX, reinterpret_cast<WPARAM>(&gt),
                              reinterpret_cast<LPARAM>(w.data()));
-  if (got <= 0) return "";
+  if (got <= 0) return L"";
   w.resize(static_cast<size_t>(got));
+  if (!useCrlf) {
+    for (wchar_t& ch : w) {
+      if (ch == L'\r') ch = L'\n';
+    }
+  }
+  return w;
+}
+
+std::string ReadRichEditUtf8(HWND hEdit) {
+  if (!hEdit) return "";
+  std::wstring w = ReadRichEditWide(hEdit, false);
+  if (w.empty()) return "";
   return WideToUtf8(w);
 }
 
-void SetRichEditPlainText(HWND hEdit, const std::wstring& text) {
-  if (!hEdit) return;
-  if (!IsWindowVisible(hEdit)) {
-    SETTEXTEX st{};
-    st.flags = ST_DEFAULT;
-    st.codepage = 1200;
-    SendMessageW(hEdit, EM_SETTEXTEX, reinterpret_cast<WPARAM>(&st),
-                 reinterpret_cast<LPARAM>(text.c_str()));
+const wchar_t* DefaultFontLabel() {
+  if (!g_app) return L"預設字型";
+  switch (g_app->settings.uiLang) {
+    case UiLang::ZhCn: return L"默认字体";
+    case UiLang::En: return L"Default Font";
+    default: return L"預設字型";
+  }
+}
+
+static int CALLBACK EnumFontNameProc(const LOGFONTW* lf, const TEXTMETRICW* /*tm*/,
+                                     DWORD /*fontType*/, LPARAM lp) {
+  auto* outSet = reinterpret_cast<std::set<std::wstring>*>(lp);
+  if (!lf || !outSet || lf->lfFaceName[0] == L'\0' || lf->lfFaceName[0] == L'@') return 1;
+  outSet->insert(lf->lfFaceName);
+  return 1;
+}
+
+static bool IsSealFontName(const std::wstring& name) {
+  std::wstring lower = name;
+  for (wchar_t& ch : lower) {
+    if (ch >= L'A' && ch <= L'Z') ch = static_cast<wchar_t>(ch - L'A' + L'a');
+  }
+  return lower.find(L"seal") != std::wstring::npos || name.find(L"篆") != std::wstring::npos;
+}
+
+std::vector<std::wstring> EnumChineseAndSealFonts(HWND hOwner) {
+  std::set<std::wstring> names;
+  HDC hdc = GetDC(hOwner);
+  if (hdc) {
+    LOGFONTW lf{};
+    lf.lfCharSet = CHINESEBIG5_CHARSET;
+    EnumFontFamiliesExW(hdc, &lf, EnumFontNameProc, reinterpret_cast<LPARAM>(&names), 0);
+    lf.lfCharSet = GB2312_CHARSET;
+    EnumFontFamiliesExW(hdc, &lf, EnumFontNameProc, reinterpret_cast<LPARAM>(&names), 0);
+    std::set<std::wstring> allNames;
+    lf.lfCharSet = DEFAULT_CHARSET;
+    EnumFontFamiliesExW(hdc, &lf, EnumFontNameProc, reinterpret_cast<LPARAM>(&allNames), 0);
+    for (const auto& nm : allNames) {
+      if (IsSealFontName(nm)) names.insert(nm);
+    }
+    ReleaseDC(hOwner, hdc);
+  }
+  return std::vector<std::wstring>(names.begin(), names.end());
+}
+
+void ApplyOutputFont(HWND hEdit, bool applyAll) {
+  if (!hEdit || !g_app) return;
+  std::wstring face = Utf8ToWide(g_app->settings.outFont);
+  if (face.empty()) {
+    // Revert to default UI font name (matches CreateMainFonts)
+    face = L"Microsoft JhengHei UI";
+  }
+  CHARFORMAT2W cf{};
+  cf.cbSize = sizeof(cf);
+  cf.dwMask = CFM_FACE;
+  wcsncpy(cf.szFaceName, face.c_str(), LF_FACESIZE - 1);
+  cf.szFaceName[LF_FACESIZE - 1] = L'\0';
+  SendMessageW(hEdit, EM_SETCHARFORMAT, SCF_DEFAULT, reinterpret_cast<LPARAM>(&cf));
+  if (applyAll) {
+    SendMessageW(hEdit, EM_SETCHARFORMAT, SCF_ALL, reinterpret_cast<LPARAM>(&cf));
+    InvalidateRect(hEdit, nullptr, TRUE);
+  }
+}
+
+bool IsSealCodepoint(uint32_t cp) {
+  return cp >= 0x3D000 && cp <= 0x3FC3F;
+}
+
+bool ContainsSealPlane3(std::wstring_view w) {
+  const size_t n = w.size();
+  for (size_t i = 0; i + 1 < n; ++i) {
+    uint32_t hi = static_cast<uint32_t>(w[i]);
+    if (hi >= 0xD800 && hi <= 0xDBFF) {
+      uint32_t lo = static_cast<uint32_t>(w[i + 1]);
+      if (lo >= 0xDC00 && lo <= 0xDFFF) {
+        uint32_t cp = 0x10000u + ((hi - 0xD800u) << 10) + (lo - 0xDC00u);
+        if (IsSealCodepoint(cp)) return true;
+        ++i;
+      }
+    }
+  }
+  return false;
+}
+
+std::wstring ResolveSealFontName() {
+  if (g_app && !g_app->settings.outFont.empty()) {
+    return Utf8ToWide(g_app->settings.outFont);
+  }
+  if (g_app) {
+    for (const auto& f : g_app->outFontList) {
+      if (_wcsicmp(f.c_str(), L"Sealie") == 0) return f;
+    }
+    for (const auto& f : g_app->outFontList) {
+      if (IsSealFontName(f)) return f;
+    }
+  }
+  return L"Sealie";
+}
+
+void ReleaseSealRenderTarget() {
+  if (!g_app) return;
+  if (g_app->sealBrush) { g_app->sealBrush->Release(); g_app->sealBrush = nullptr; }
+  if (g_app->sealRt) { g_app->sealRt->Release(); g_app->sealRt = nullptr; }
+}
+
+void ReleaseSealD2DResources() {
+  if (!g_app) return;
+  if (g_app->sealLayout) { g_app->sealLayout->Release(); g_app->sealLayout = nullptr; }
+  if (g_app->sealBaseFmt) { g_app->sealBaseFmt->Release(); g_app->sealBaseFmt = nullptr; }
+  ReleaseSealRenderTarget();
+  if (g_app->dwFactory) { g_app->dwFactory->Release(); g_app->dwFactory = nullptr; }
+  if (g_app->d2dFactory) { g_app->d2dFactory->Release(); g_app->d2dFactory = nullptr; }
+}
+
+bool EnsureSealDWriteFactories() {
+  if (!g_app) return false;
+  if (!g_app->d2dFactory) {
+    if (FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, &g_app->d2dFactory))) {
+      g_app->d2dFactory = nullptr;
+      return false;
+    }
+  }
+  if (!g_app->dwFactory) {
+    if (FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
+                                   reinterpret_cast<IUnknown**>(&g_app->dwFactory)))) {
+      g_app->dwFactory = nullptr;
+      return false;
+    }
+  }
+  if (!g_app->sealBaseFmt) {
+    float fontPx = 15.0f * (static_cast<float>(g_app->dpi) / 96.0f);
+    if (FAILED(g_app->dwFactory->CreateTextFormat(
+            L"Microsoft JhengHei UI", nullptr, DWRITE_FONT_WEIGHT_NORMAL,
+            DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, fontPx,
+            L"zh-TW", &g_app->sealBaseFmt))) {
+      g_app->sealBaseFmt = nullptr;
+      return false;
+    }
+    g_app->sealBaseFmt->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+  }
+  return true;
+}
+
+void UpdateSealScrollBar() {
+  if (!g_app || !g_app->hSealView) return;
+  RECT rc{};
+  GetClientRect(g_app->hSealView, &rc);
+  int viewH = std::max(1, static_cast<int>(rc.bottom - rc.top));
+  int maxScroll = std::max(0, g_app->sealContentH - viewH);
+  g_app->sealScrollY = std::clamp(g_app->sealScrollY, 0, maxScroll);
+  SCROLLINFO si{};
+  si.cbSize = sizeof(si);
+  si.fMask = SIF_RANGE | SIF_PAGE | SIF_POS;
+  si.nMin = 0;
+  si.nMax = std::max(0, g_app->sealContentH - 1);
+  si.nPage = static_cast<UINT>(viewH);
+  si.nPos = g_app->sealScrollY;
+  SetScrollInfo(g_app->hSealView, SB_VERT, &si, TRUE);
+}
+
+void RebuildSealLayout() {
+  if (!g_app || !g_app->hSealView) return;
+  if (g_app->sealLayout) { g_app->sealLayout->Release(); g_app->sealLayout = nullptr; }
+  g_app->sealContentH = 0;
+  if (g_app->sealViewText.empty() || !EnsureSealDWriteFactories()) {
+    UpdateSealScrollBar();
     return;
   }
+  RECT rc{};
+  GetClientRect(g_app->hSealView, &rc);
+  float pad = static_cast<float>(S(6));
+  float maxW = std::max(40.0f, static_cast<float>(rc.right - rc.left) - pad * 2.0f);
+  float maxH = 100000.0f;
+  HRESULT hr = g_app->dwFactory->CreateTextLayout(
+      g_app->sealViewText.c_str(), static_cast<UINT32>(g_app->sealViewText.size()),
+      g_app->sealBaseFmt, maxW, maxH, &g_app->sealLayout);
+  if (FAILED(hr) || !g_app->sealLayout) {
+    g_app->sealLayout = nullptr;
+    UpdateSealScrollBar();
+    return;
+  }
+
+  std::wstring sealFont = ResolveSealFontName();
+  const auto& t = g_app->sealViewText;
+  const size_t n = t.size();
+  size_t runStart = std::wstring::npos;
+  size_t i = 0;
+  while (i < n) {
+    bool isSeal = false;
+    size_t step = 1;
+    uint32_t hi = static_cast<uint32_t>(t[i]);
+    if (hi >= 0xD800 && hi <= 0xDBFF && i + 1 < n) {
+      uint32_t lo = static_cast<uint32_t>(t[i + 1]);
+      if (lo >= 0xDC00 && lo <= 0xDFFF) {
+        uint32_t cp = 0x10000u + ((hi - 0xD800u) << 10) + (lo - 0xDC00u);
+        isSeal = IsSealCodepoint(cp);
+        step = 2;
+      }
+    }
+    if (isSeal) {
+      if (runStart == std::wstring::npos) runStart = i;
+    } else if (runStart != std::wstring::npos) {
+      DWRITE_TEXT_RANGE rng{static_cast<UINT32>(runStart), static_cast<UINT32>(i - runStart)};
+      g_app->sealLayout->SetFontFamilyName(sealFont.c_str(), rng);
+      runStart = std::wstring::npos;
+    }
+    i += step;
+  }
+  if (runStart != std::wstring::npos) {
+    DWRITE_TEXT_RANGE rng{static_cast<UINT32>(runStart), static_cast<UINT32>(n - runStart)};
+    g_app->sealLayout->SetFontFamilyName(sealFont.c_str(), rng);
+  }
+
+  DWRITE_TEXT_METRICS metrics{};
+  if (SUCCEEDED(g_app->sealLayout->GetMetrics(&metrics))) {
+    g_app->sealContentH = static_cast<int>(std::ceil(metrics.height + pad * 2.0f));
+  }
+  UpdateSealScrollBar();
+}
+
+void SetSealViewText(std::wstring_view text) {
+  if (!g_app) return;
+  constexpr size_t kSealDisplayMaxChars = 64 * 1024;
+  if (text.size() > kSealDisplayMaxChars) {
+    g_app->sealViewText.assign(text.substr(0, kSealDisplayMaxChars));
+  } else {
+    g_app->sealViewText.assign(text);
+  }
+  g_app->sealScrollY = 0;
+  RebuildSealLayout();
+  if (g_app->hSealView) InvalidateRect(g_app->hSealView, nullptr, FALSE);
+}
+
+void CopyTextToClipboard(const std::wstring& text);
+
+LRESULT CALLBACK SealViewProc(HWND hWnd, UINT msg, WPARAM wp, LPARAM lp) {
+  switch (msg) {
+    case WM_ERASEBKGND:
+      return 1;
+    case WM_LBUTTONDOWN:
+      SetFocus(hWnd);
+      return 0;
+    case WM_SIZE:
+      if (g_app && g_app->sealRt) {
+        RECT rc{};
+        GetClientRect(hWnd, &rc);
+        D2D1_SIZE_U sz = D2D1::SizeU(std::max<LONG>(1, rc.right - rc.left),
+                                     std::max<LONG>(1, rc.bottom - rc.top));
+        g_app->sealRt->Resize(sz);
+      }
+      RebuildSealLayout();
+      InvalidateRect(hWnd, nullptr, FALSE);
+      return 0;
+    case WM_VSCROLL: {
+      if (!g_app) return 0;
+      RECT rc{};
+      GetClientRect(hWnd, &rc);
+      int viewH = std::max(1, static_cast<int>(rc.bottom - rc.top));
+      int maxScroll = std::max(0, g_app->sealContentH - viewH);
+      int lineStep = S(24);
+      int pageStep = std::max(lineStep, viewH - lineStep);
+      int y = g_app->sealScrollY;
+      switch (LOWORD(wp)) {
+        case SB_LINEUP: y -= lineStep; break;
+        case SB_LINEDOWN: y += lineStep; break;
+        case SB_PAGEUP: y -= pageStep; break;
+        case SB_PAGEDOWN: y += pageStep; break;
+        case SB_TOP: y = 0; break;
+        case SB_BOTTOM: y = maxScroll; break;
+        case SB_THUMBTRACK:
+        case SB_THUMBPOSITION: {
+          SCROLLINFO si{};
+          si.cbSize = sizeof(si);
+          si.fMask = SIF_TRACKPOS;
+          if (GetScrollInfo(hWnd, SB_VERT, &si)) y = si.nTrackPos;
+          break;
+        }
+        default: break;
+      }
+      g_app->sealScrollY = std::clamp(y, 0, maxScroll);
+      UpdateSealScrollBar();
+      InvalidateRect(hWnd, nullptr, FALSE);
+      return 0;
+    }
+    case WM_MOUSEWHEEL: {
+      if (!g_app) return 0;
+      int delta = GET_WHEEL_DELTA_WPARAM(wp);
+      int step = -(delta / WHEEL_DELTA) * S(64);
+      RECT rc{};
+      GetClientRect(hWnd, &rc);
+      int viewH = std::max(1, static_cast<int>(rc.bottom - rc.top));
+      int maxScroll = std::max(0, g_app->sealContentH - viewH);
+      g_app->sealScrollY = std::clamp(g_app->sealScrollY + step, 0, maxScroll);
+      UpdateSealScrollBar();
+      InvalidateRect(hWnd, nullptr, FALSE);
+      return 0;
+    }
+    case WM_KEYDOWN: {
+      if (!g_app) return 0;
+      bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+      if (ctrl && (wp == 'C' || wp == 'A')) {
+        std::wstring full = g_app->outBuf.active ? g_app->outBuf.fullText : g_app->sealViewText;
+        if (!full.empty()) CopyTextToClipboard(full);
+        return 0;
+      }
+      if (wp == VK_PRIOR) SendMessageW(hWnd, WM_VSCROLL, SB_PAGEUP, 0);
+      else if (wp == VK_NEXT) SendMessageW(hWnd, WM_VSCROLL, SB_PAGEDOWN, 0);
+      else if (ctrl && wp == VK_HOME) SendMessageW(hWnd, WM_VSCROLL, SB_TOP, 0);
+      else if (ctrl && wp == VK_END) SendMessageW(hWnd, WM_VSCROLL, SB_BOTTOM, 0);
+      return 0;
+    }
+    case WM_PAINT: {
+      PAINTSTRUCT ps{};
+      HDC hdc = BeginPaint(hWnd, &ps);
+      RECT rc{};
+      GetClientRect(hWnd, &rc);
+      const auto& th = CurTheme();
+      bool rendered = false;
+      if (g_app && EnsureSealDWriteFactories()) {
+        if (!g_app->sealRt) {
+          D2D1_SIZE_U sz = D2D1::SizeU(std::max<LONG>(1, rc.right - rc.left),
+                                       std::max<LONG>(1, rc.bottom - rc.top));
+          D2D1_RENDER_TARGET_PROPERTIES rtp = D2D1::RenderTargetProperties();
+          rtp.dpiX = 96.0f;
+          rtp.dpiY = 96.0f;
+          if (SUCCEEDED(g_app->d2dFactory->CreateHwndRenderTarget(
+                  rtp, D2D1::HwndRenderTargetProperties(hWnd, sz), &g_app->sealRt))) {
+            D2D1_COLOR_F fg = D2D1::ColorF(GetRValue(th.text) / 255.0f,
+                                           GetGValue(th.text) / 255.0f,
+                                           GetBValue(th.text) / 255.0f, 1.0f);
+            g_app->sealRt->CreateSolidColorBrush(fg, &g_app->sealBrush);
+          }
+        }
+        if (g_app->sealRt && g_app->sealBrush) {
+          g_app->sealRt->BeginDraw();
+          D2D1_COLOR_F bg = D2D1::ColorF(GetRValue(th.panel) / 255.0f,
+                                         GetGValue(th.panel) / 255.0f,
+                                         GetBValue(th.panel) / 255.0f, 1.0f);
+          g_app->sealRt->Clear(bg);
+          if (g_app->sealLayout) {
+            float pad = static_cast<float>(S(6));
+            g_app->sealRt->DrawTextLayout(
+                D2D1::Point2F(pad, pad - static_cast<float>(g_app->sealScrollY)),
+                g_app->sealLayout, g_app->sealBrush, D2D1_DRAW_TEXT_OPTIONS_NONE);
+          }
+          HRESULT hr = g_app->sealRt->EndDraw();
+          if (hr == D2DERR_RECREATE_TARGET) {
+            ReleaseSealRenderTarget();
+          } else {
+            rendered = true;
+          }
+        }
+      }
+      if (!rendered) {
+        HBRUSH br = CreateSolidBrush(th.panel);
+        FillRect(hdc, &rc, br);
+        DeleteObject(br);
+        if (g_app && !g_app->sealViewText.empty()) {
+          SetBkMode(hdc, TRANSPARENT);
+          SetTextColor(hdc, th.text);
+          HFONT hf = g_app->fontUi ? g_app->fontUi : reinterpret_cast<HFONT>(GetStockObject(DEFAULT_GUI_FONT));
+          HGDIOBJ old = SelectObject(hdc, hf);
+          RECT tr = rc;
+          InflateRect(&tr, -S(6), -S(6));
+          tr.top -= g_app->sealScrollY;
+          DrawTextW(hdc, g_app->sealViewText.c_str(), static_cast<int>(g_app->sealViewText.size()),
+                    &tr, DT_WORDBREAK | DT_NOPREFIX);
+          SelectObject(hdc, old);
+        }
+      }
+      EndPaint(hWnd, &ps);
+      return 0;
+    }
+    default:
+      break;
+  }
+  return DefWindowProcW(hWnd, msg, wp, lp);
+}
+
+void InitRichEditDefaults(HWND hEdit) {
+  if (!hEdit) return;
   const auto& th = CurTheme();
-  SendMessageW(hEdit, WM_SETREDRAW, FALSE, 0);
+  CHARFORMAT2W cf{};
+  cf.cbSize = sizeof(cf);
+  cf.dwMask = CFM_COLOR | CFM_BACKCOLOR | CFM_BOLD | CFM_UNDERLINE;
+  cf.crTextColor = th.text;
+  cf.crBackColor = th.panel;
+  cf.dwEffects = 0;
+  SendMessageW(hEdit, EM_SETCHARFORMAT, SCF_DEFAULT, reinterpret_cast<LPARAM>(&cf));
+  if (g_app && hEdit == g_app->hEditOutText && !g_app->settings.outFont.empty()) {
+    ApplyOutputFont(hEdit, false);
+  }
+}
+
+void SetRichEditPlainText(HWND hEdit, const std::wstring& text, bool disableUndo = false) {
+  if (!hEdit) return;
+  bool clearStyle = false;
+  if (g_app) {
+    if (hEdit == g_app->hEditInText && g_app->inHasDiffStyle) {
+      clearStyle = true;
+      g_app->inHasDiffStyle = false;
+    } else if (hEdit == g_app->hEditOutText && g_app->outHasStyle) {
+      clearStyle = true;
+      g_app->outHasStyle = false;
+    }
+  }
+  const bool vis = IsWindowVisible(hEdit) != FALSE;
+  if (vis) SendMessageW(hEdit, WM_SETREDRAW, FALSE, 0);
+  SendMessageW(hEdit, EM_SETUNDOLIMIT, 0, 0);
   SETTEXTEX st{};
   st.flags = ST_DEFAULT;
   st.codepage = 1200;
   SendMessageW(hEdit, EM_SETTEXTEX, reinterpret_cast<WPARAM>(&st),
                reinterpret_cast<LPARAM>(text.c_str()));
-  CHARFORMAT2W cf{};
-  cf.cbSize = sizeof(cf);
-  cf.dwMask = CFM_COLOR | CFM_BACKCOLOR | CFM_BOLD;
-  cf.crTextColor = th.text;
-  cf.crBackColor = th.panel;
-  cf.dwEffects = 0;
-  SendMessageW(hEdit, EM_SETCHARFORMAT, SCF_ALL, reinterpret_cast<LPARAM>(&cf));
-  SendMessageW(hEdit, WM_SETREDRAW, TRUE, 0);
-  InvalidateRect(hEdit, nullptr, TRUE);
+  if (clearStyle) {
+    const auto& th = CurTheme();
+    CHARFORMAT2W cf{};
+    cf.cbSize = sizeof(cf);
+    cf.dwMask = CFM_COLOR | CFM_BACKCOLOR | CFM_BOLD | CFM_UNDERLINE;
+    cf.crTextColor = th.text;
+    cf.crBackColor = th.panel;
+    cf.dwEffects = 0;
+    SendMessageW(hEdit, EM_SETCHARFORMAT, SCF_ALL, reinterpret_cast<LPARAM>(&cf));
+  }
+  if (!disableUndo) {
+    SendMessageW(hEdit, EM_SETUNDOLIMIT, 100, 0);
+  }
+  if (vis) {
+    SendMessageW(hEdit, WM_SETREDRAW, TRUE, 0);
+    InvalidateRect(hEdit, nullptr, TRUE);
+  }
 }
 
 void ApplyCharRangeColor(HWND hEdit, LONG s, LONG e, COLORREF fg, COLORREF bg, bool bold) {
@@ -1388,11 +1848,12 @@ void ApplyCharRangeColor(HWND hEdit, LONG s, LONG e, COLORREF fg, COLORREF bg, b
 }
 
 void ClearRichEditFormatting(HWND hEdit) {
+  if (!hEdit) return;
   const auto& th = CurTheme();
   SendMessageW(hEdit, WM_SETREDRAW, FALSE, 0);
   CHARFORMAT2W cf{};
   cf.cbSize = sizeof(cf);
-  cf.dwMask = CFM_COLOR | CFM_BACKCOLOR | CFM_BOLD;
+  cf.dwMask = CFM_COLOR | CFM_BACKCOLOR | CFM_BOLD | CFM_UNDERLINE;
   cf.crTextColor = th.text;
   cf.crBackColor = th.panel;
   cf.dwEffects = 0;
@@ -1404,18 +1865,26 @@ void ClearRichEditFormatting(HWND hEdit) {
 void HighlightDiff(HWND hIn, HWND hOut, const std::wstring& a, const std::wstring& b) {
   if (a.size() > kDiffMaxChars || b.size() > kDiffMaxChars) return;
   const auto& th = CurTheme();
+  const bool prevUpd = g_app ? g_app->updatingTextOut : false;
+  if (g_app) g_app->updatingTextOut = true;
 
   SendMessageW(hIn, WM_SETREDRAW, FALSE, 0);
   SendMessageW(hOut, WM_SETREDRAW, FALSE, 0);
 
-  CHARFORMAT2W base{};
-  base.cbSize = sizeof(base);
-  base.dwMask = CFM_COLOR | CFM_BACKCOLOR | CFM_BOLD;
-  base.crTextColor = th.text;
-  base.crBackColor = th.panel;
-  base.dwEffects = 0;
-  SendMessageW(hIn, EM_SETCHARFORMAT, SCF_ALL, reinterpret_cast<LPARAM>(&base));
-  SendMessageW(hOut, EM_SETCHARFORMAT, SCF_ALL, reinterpret_cast<LPARAM>(&base));
+  if (g_app && (g_app->inHasDiffStyle || g_app->outHasStyle)) {
+    CHARFORMAT2W base{};
+    base.cbSize = sizeof(base);
+    base.dwMask = CFM_COLOR | CFM_BACKCOLOR | CFM_BOLD | CFM_UNDERLINE;
+    base.crTextColor = th.text;
+    base.crBackColor = th.panel;
+    base.dwEffects = 0;
+    if (g_app->inHasDiffStyle) {
+      SendMessageW(hIn, EM_SETCHARFORMAT, SCF_ALL, reinterpret_cast<LPARAM>(&base));
+    }
+    if (g_app->outHasStyle) {
+      SendMessageW(hOut, EM_SETCHARFORMAT, SCF_ALL, reinterpret_cast<LPARAM>(&base));
+    }
+  }
 
   CHARRANGE savedIn{};
   SendMessageW(hIn, EM_EXGETSEL, 0, reinterpret_cast<LPARAM>(&savedIn));
@@ -1429,17 +1898,6 @@ void HighlightDiff(HWND hIn, HWND hOut, const std::wstring& a, const std::wstrin
     size_t la = ea - ia, lb = eb - ib;
     if (la == lb && wmemcmp(a.data() + ia, b.data() + ib, la) == 0) {
       // identical
-    } else if (la == lb) {
-      size_t k = 0;
-      while (k < la) {
-        if (a[ia + k] == b[ib + k]) { ++k; continue; }
-        size_t s = k;
-        while (k < la && a[ia + k] != b[ib + k]) ++k;
-        ApplyCharRangeColor(hIn, static_cast<LONG>(ia + s), static_cast<LONG>(ia + k),
-                            th.diffDelFg, th.diffDelBg, true);
-        ApplyCharRangeColor(hOut, static_cast<LONG>(ib + s), static_cast<LONG>(ib + k),
-                            th.diffInsFg, th.diffInsBg, true);
-      }
     } else {
       size_t pre = 0;
       while (pre < la && pre < lb && a[ia + pre] == b[ib + pre]) ++pre;
@@ -1448,12 +1906,76 @@ void HighlightDiff(HWND hIn, HWND hOut, const std::wstring& a, const std::wstrin
              a[ea - 1 - suf] == b[eb - 1 - suf]) {
         ++suf;
       }
-      if (pre < la - suf) {
-        ApplyCharRangeColor(hIn, static_cast<LONG>(ia + pre), static_cast<LONG>(ea - suf),
+      size_t n = la - pre - suf;
+      size_t m = lb - pre - suf;
+      size_t baseA = ia + pre;
+      size_t baseB = ib + pre;
+      if (n == 0 || m == 0) {
+        if (n > 0) {
+          ApplyCharRangeColor(hIn, static_cast<LONG>(baseA), static_cast<LONG>(baseA + n),
+                              th.diffDelFg, th.diffDelBg, true);
+        }
+        if (m > 0) {
+          ApplyCharRangeColor(hOut, static_cast<LONG>(baseB), static_cast<LONG>(baseB + m),
+                              th.diffInsFg, th.diffInsBg, true);
+        }
+      } else if (n * m <= 250000) {
+        // Char-level LCS so regional replacements (e.g. 使用者 -> 用户) do not highlight identical text in between.
+        const size_t stride = m + 1;
+        std::vector<uint32_t> dp((n + 1) * stride, 0);
+        for (size_t i = n; i-- > 0;) {
+          const wchar_t ca = a[baseA + i];
+          uint32_t* row = dp.data() + i * stride;
+          const uint32_t* nextRow = row + stride;
+          for (size_t j = m; j-- > 0;) {
+            if (ca == b[baseB + j]) {
+              row[j] = nextRow[j + 1] + 1;
+            } else {
+              row[j] = (nextRow[j] >= row[j + 1]) ? nextRow[j] : row[j + 1];
+            }
+          }
+        }
+        size_t i = 0, j = 0;
+        size_t delStart = std::wstring::npos, delEnd = 0;
+        size_t insStart = std::wstring::npos, insEnd = 0;
+        auto flushDel = [&]() {
+          if (delStart != std::wstring::npos) {
+            ApplyCharRangeColor(hIn, static_cast<LONG>(baseA + delStart),
+                                static_cast<LONG>(baseA + delEnd),
+                                th.diffDelFg, th.diffDelBg, true);
+            delStart = std::wstring::npos;
+          }
+        };
+        auto flushIns = [&]() {
+          if (insStart != std::wstring::npos) {
+            ApplyCharRangeColor(hOut, static_cast<LONG>(baseB + insStart),
+                                static_cast<LONG>(baseB + insEnd),
+                                th.diffInsFg, th.diffInsBg, true);
+            insStart = std::wstring::npos;
+          }
+        };
+        while (i < n || j < m) {
+          if (i < n && j < m && a[baseA + i] == b[baseB + j]) {
+            flushDel();
+            flushIns();
+            ++i;
+            ++j;
+          } else if (j < m && (i == n || dp[i * stride + j + 1] >= dp[(i + 1) * stride + j])) {
+            if (insStart == std::wstring::npos) insStart = j;
+            insEnd = j + 1;
+            ++j;
+          } else {
+            if (delStart == std::wstring::npos) delStart = i;
+            delEnd = i + 1;
+            ++i;
+          }
+        }
+        flushDel();
+        flushIns();
+      } else {
+        ApplyCharRangeColor(hIn, static_cast<LONG>(baseA), static_cast<LONG>(baseA + n),
                             th.diffDelFg, th.diffDelBg, true);
-      }
-      if (pre < lb - suf) {
-        ApplyCharRangeColor(hOut, static_cast<LONG>(ib + pre), static_cast<LONG>(eb - suf),
+        ApplyCharRangeColor(hOut, static_cast<LONG>(baseB), static_cast<LONG>(baseB + m),
                             th.diffInsFg, th.diffInsBg, true);
       }
     }
@@ -1465,6 +1987,11 @@ void HighlightDiff(HWND hIn, HWND hOut, const std::wstring& a, const std::wstrin
     if (ib < b.size() && b[ib] == L'\n') ++ib;
   }
 
+  if (g_app) {
+    g_app->inHasDiffStyle = true;
+    g_app->outHasStyle = true;
+  }
+
   SendMessageW(hIn, EM_EXSETSEL, 0, reinterpret_cast<LPARAM>(&savedIn));
   CHARRANGE zero{0, 0};
   SendMessageW(hOut, EM_EXSETSEL, 0, reinterpret_cast<LPARAM>(&zero));
@@ -1472,6 +1999,7 @@ void HighlightDiff(HWND hIn, HWND hOut, const std::wstring& a, const std::wstrin
   SendMessageW(hOut, WM_SETREDRAW, TRUE, 0);
   InvalidateRect(hIn, nullptr, TRUE);
   InvalidateRect(hOut, nullptr, TRUE);
+  if (g_app) g_app->updatingTextOut = prevUpd;
 }
 
 ConfigOptions BuildConfigOptionsFromSettings(const GuiSettings& st) {
@@ -1552,8 +2080,276 @@ int HitTestCandidateSpan(HWND hWnd, POINT clientPt) {
   return -1;
 }
 
+void CopyTextToClipboard(const std::wstring& text) {
+  if (!OpenClipboard(g_app->hwnd)) return;
+  EmptyClipboard();
+  size_t bytes = (text.size() + 1) * sizeof(wchar_t);
+  HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, bytes);
+  if (hMem) {
+    void* ptr = GlobalLock(hMem);
+    if (ptr) {
+      std::memcpy(ptr, text.c_str(), bytes);
+      GlobalUnlock(hMem);
+      SetClipboardData(CF_UNICODETEXT, hMem);
+    } else {
+      GlobalFree(hMem);
+    }
+  }
+  CloseClipboard();
+}
+
+size_t EstimateVisibleUnits(HWND hEdit) {
+  if (!hEdit) return 20;
+  RECT rc{};
+  GetClientRect(hEdit, &rc);
+  int lineH = std::max(1, S(20));
+  return std::max<size_t>(10, static_cast<size_t>(std::max<LONG>(1, rc.bottom - rc.top) / lineH));
+}
+
+void UpdateVirtualScrollBar(HWND hSb, const VirtualTextBuffer& buf, HWND hEdit) {
+  if (!hSb) return;
+  SCROLLINFO si{};
+  si.cbSize = sizeof(si);
+  si.fMask = SIF_RANGE | SIF_PAGE | SIF_POS;
+  si.nMin = 0;
+  size_t maxIdx = buf.units.empty() ? 0 : (buf.units.size() - 1);
+  if (maxIdx > static_cast<size_t>(INT_MAX)) maxIdx = static_cast<size_t>(INT_MAX);
+  si.nMax = static_cast<int>(maxIdx);
+  size_t page = EstimateVisibleUnits(hEdit);
+  si.nPage = static_cast<UINT>(std::min<size_t>(page, static_cast<size_t>(INT_MAX)));
+  size_t pos = std::min(buf.topUnit, maxIdx);
+  si.nPos = static_cast<int>(pos);
+  SetScrollInfo(hSb, SB_CTL, &si, TRUE);
+}
+
+#ifndef EM_SHOWSCROLLBAR
+#define EM_SHOWSCROLLBAR (WM_USER + 96)
+#endif
+
+static void SetRichEditInnerVScroll(HWND hEdit, bool enable) {
+  if (!hEdit) return;
+  SendMessageW(hEdit, EM_SHOWSCROLLBAR, SB_VERT, enable ? TRUE : FALSE);
+  LONG_PTR style = GetWindowLongPtrW(hEdit, GWL_STYLE);
+  bool has = (style & WS_VSCROLL) != 0;
+  if (has == enable) return;
+  LONG_PTR next = enable ? (style | WS_VSCROLL) : (style & ~static_cast<LONG_PTR>(WS_VSCROLL));
+  SetWindowLongPtrW(hEdit, GWL_STYLE, next);
+  SetWindowPos(hEdit, nullptr, 0, 0, 0, 0,
+               SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+}
+
+void SyncVirtualLayoutAndBars() {
+  if (!g_app || !g_app->hwnd) return;
+  SetRichEditInnerVScroll(g_app->hEditInText, !g_app->inBuf.active);
+  SetRichEditInnerVScroll(g_app->hEditOutText, !g_app->outBuf.active);
+  bool onTextTab = (g_app->activeTab == 1);
+  if (g_app->hScrollIn) {
+    ShowWindow(g_app->hScrollIn, (onTextTab && g_app->inBuf.active) ? SW_SHOW : SW_HIDE);
+  }
+  if (g_app->sealViewActive && g_app->hSealView) {
+    ShowWindow(g_app->hEditOutText, SW_HIDE);
+    if (g_app->hScrollOut) ShowWindow(g_app->hScrollOut, SW_HIDE);
+    ShowWindow(g_app->hSealView, onTextTab ? SW_SHOW : SW_HIDE);
+  } else {
+    if (g_app->hSealView) ShowWindow(g_app->hSealView, SW_HIDE);
+    ShowWindow(g_app->hEditOutText, onTextTab ? SW_SHOW : SW_HIDE);
+    if (g_app->hScrollOut) {
+      ShowWindow(g_app->hScrollOut, (onTextTab && g_app->outBuf.active) ? SW_SHOW : SW_HIDE);
+    }
+  }
+  RECT rc{};
+  GetClientRect(g_app->hwnd, &rc);
+  LayoutControls(rc.right, rc.bottom);
+}
+
+void CommitVirtualInputEdit() {
+  if (!g_app || !g_app->inBuf.active || !g_app->inBuf.sliceDirty) return;
+  std::wstring edited = ReadRichEditWide(g_app->hEditInText, g_app->inBuf.usesCrlf);
+  g_app->inBuf.CommitSliceEdit(edited);
+  UpdateVirtualScrollBar(g_app->hScrollIn, g_app->inBuf, g_app->hEditInText);
+  UpdateSegViewAvailability();
+}
+
+std::wstring CapDiffText(const std::wstring& raw, size_t maxChars) {
+  std::wstring out;
+  out.reserve(std::min(raw.size(), maxChars));
+  size_t lastNl = std::wstring::npos;
+  for (size_t i = 0; i < raw.size() && out.size() < maxChars; ++i) {
+    if (raw[i] == L'\r') {
+      if (i + 1 < raw.size() && raw[i + 1] == L'\n') ++i;
+      out.push_back(L'\n');
+      lastNl = out.size();
+    } else if (raw[i] == L'\n') {
+      out.push_back(L'\n');
+      lastNl = out.size();
+    } else {
+      out.push_back(raw[i]);
+    }
+  }
+  if (out.size() >= maxChars && lastNl != std::wstring::npos && lastNl > maxChars / 2) {
+    out.resize(lastNl);
+  }
+  return out;
+}
+
+void ApplyVisibleDiffIfEnabled() {
+  if (!g_app || SendMessageW(g_app->hChkDiff, BM_GETCHECK, 0, 0) != BST_CHECKED) return;
+  std::wstring rawA = ReadRichEditWide(g_app->hEditInText, false);
+  std::wstring rawB = ReadRichEditWide(g_app->hEditOutText, false);
+  if (rawA.empty() && rawB.empty()) return;
+  std::wstring visA = CapDiffText(rawA, kDiffSliceMaxChars);
+  std::wstring visB = CapDiffText(rawB, kDiffSliceMaxChars);
+  HighlightDiff(g_app->hEditInText, g_app->hEditOutText, visA, visB);
+}
+
+void LoadVirtualSlice(bool isInput, size_t newTopUnit, bool syncOtherForDiff) {
+  if (!g_app) return;
+  if (isInput && g_app->inBuf.sliceDirty) {
+    CommitVirtualInputEdit();
+  }
+  VirtualTextBuffer& buf = isInput ? g_app->inBuf : g_app->outBuf;
+  HWND hEdit = isInput ? g_app->hEditInText : g_app->hEditOutText;
+  HWND hSb = isInput ? g_app->hScrollIn : g_app->hScrollOut;
+  if (!buf.active || !hEdit) return;
+
+  size_t maxTop = buf.MaxTopUnit(EstimateVisibleUnits(hEdit));
+  if (newTopUnit > maxTop) newTopUnit = maxTop;
+  const bool atBottom = (newTopUnit >= maxTop);
+  g_app->updatingTextOut = true;
+  std::wstring slice = buf.GetSliceAt(newTopUnit);
+  SetRichEditPlainText(hEdit, slice, true);
+  SendMessageW(hEdit, EM_SHOWSCROLLBAR, SB_VERT, FALSE);
+  if (atBottom) {
+    SendMessageW(hEdit, WM_VSCROLL, SB_BOTTOM, 0);
+  }
+  g_app->updatingTextOut = false;
+  UpdateVirtualScrollBar(hSb, buf, hEdit);
+
+  if (syncOtherForDiff && SendMessageW(g_app->hChkDiff, BM_GETCHECK, 0, 0) == BST_CHECKED) {
+    VirtualTextBuffer& otherBuf = isInput ? g_app->outBuf : g_app->inBuf;
+    if (otherBuf.active) {
+      size_t otherTop = newTopUnit;
+      if (buf.units.size() > 1 && otherBuf.units.size() > 1 && buf.units.size() != otherBuf.units.size()) {
+        double ratio = static_cast<double>(newTopUnit) / static_cast<double>(buf.units.size() - 1);
+        otherTop = static_cast<size_t>(ratio * static_cast<double>(otherBuf.units.size() - 1));
+      }
+      LoadVirtualSlice(!isInput, otherTop, false);
+    }
+    ApplyVisibleDiffIfEnabled();
+  }
+}
+
+void LoadTextIntoInput(std::wstring text) {
+  if (!g_app) return;
+  if (VirtualTextBuffer::ShouldActivate(text)) {
+    g_app->inBuf.SetFullText(std::move(text), true);
+    SyncVirtualLayoutAndBars();
+    LoadVirtualSlice(true, 0, false);
+  } else {
+    g_app->inBuf.Clear();
+    SyncVirtualLayoutAndBars();
+    g_app->updatingTextOut = true;
+    SetRichEditPlainText(g_app->hEditInText, text, false);
+    g_app->updatingTextOut = false;
+  }
+  UpdateSegViewAvailability();
+}
+
+void LoadTextIntoOutput(std::wstring text) {
+  if (!g_app) return;
+  if (VirtualTextBuffer::ShouldActivate(text)) {
+    g_app->outBuf.SetFullText(std::move(text), true);
+    SyncVirtualLayoutAndBars();
+    LoadVirtualSlice(false, 0, false);
+  } else {
+    g_app->outBuf.Clear();
+    SyncVirtualLayoutAndBars();
+    g_app->updatingTextOut = true;
+    SetRichEditPlainText(g_app->hEditOutText, text, false);
+    g_app->updatingTextOut = false;
+  }
+}
+
+bool TryHandleVirtualCopy(HWND hWnd, bool isInput) {
+  if (!g_app) return false;
+  VirtualTextBuffer& buf = isInput ? g_app->inBuf : g_app->outBuf;
+  if (!buf.active) return false;
+  CHARRANGE sel{};
+  SendMessageW(hWnd, EM_EXGETSEL, 0, reinterpret_cast<LPARAM>(&sel));
+  GETTEXTLENGTHEX gtl{};
+  gtl.flags = GTL_NUMCHARS;
+  gtl.codepage = 1200;
+  LRESULT sliceLen = SendMessageW(hWnd, EM_GETTEXTLENGTHEX, reinterpret_cast<WPARAM>(&gtl), 0);
+  bool fullSliceSel = (sliceLen > 0 && sel.cpMin == 0 && sel.cpMax >= sliceLen);
+  if (buf.allSelected || fullSliceSel) {
+    if (isInput) CommitVirtualInputEdit();
+    CopyTextToClipboard(buf.fullText);
+    return true;
+  }
+  return false;
+}
+
+bool HandleVirtualNavKey(HWND hWnd, bool isInput, WPARAM wp) {
+  if (!g_app) return false;
+  VirtualTextBuffer& buf = isInput ? g_app->inBuf : g_app->outBuf;
+  if (!buf.active) return false;
+  bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+  size_t vis = EstimateVisibleUnits(hWnd);
+  size_t maxTop = buf.MaxTopUnit(vis);
+  if (ctrl && wp == VK_HOME) {
+    LoadVirtualSlice(isInput, 0, true);
+    return true;
+  }
+  if (ctrl && wp == VK_END) {
+    LoadVirtualSlice(isInput, maxTop, true);
+    return true;
+  }
+  if (wp == VK_PRIOR) {
+    size_t nt = (buf.topUnit > vis) ? (buf.topUnit - vis) : 0;
+    LoadVirtualSlice(isInput, nt, true);
+    return true;
+  }
+  if (wp == VK_NEXT) {
+    size_t nt = std::min(maxTop, buf.topUnit + vis);
+    LoadVirtualSlice(isInput, nt, true);
+    return true;
+  }
+  return false;
+}
+
 LRESULT CALLBACK RichEditOutSubclassProc(HWND hWnd, UINT msg, WPARAM wp, LPARAM lp,
                                          UINT_PTR /*uIdSubclass*/, DWORD_PTR /*dwRefData*/) {
+  if (msg == WM_MOUSEWHEEL && g_app && g_app->outBuf.active) {
+    int delta = GET_WHEEL_DELTA_WPARAM(wp);
+    int lines = -(delta / WHEEL_DELTA) * 3;
+    if (lines != 0) {
+      size_t maxTop = g_app->outBuf.MaxTopUnit(EstimateVisibleUnits(hWnd));
+      long long next = static_cast<long long>(g_app->outBuf.topUnit) + lines;
+      if (next < 0) next = 0;
+      if (next > static_cast<long long>(maxTop)) next = static_cast<long long>(maxTop);
+      LoadVirtualSlice(false, static_cast<size_t>(next), true);
+    }
+    return 0;
+  }
+  if (msg == WM_COPY && TryHandleVirtualCopy(hWnd, false)) {
+    return 0;
+  }
+  if (msg == WM_KEYDOWN) {
+    bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+    if (g_app && g_app->outBuf.active && ctrl && (wp == 'A' || wp == 'a')) {
+      g_app->outBuf.allSelected = true;
+      return DefSubclassProc(hWnd, msg, wp, lp);
+    }
+    if (ctrl && (wp == 'C' || wp == 'c') && TryHandleVirtualCopy(hWnd, false)) {
+      return 0;
+    }
+    if (HandleVirtualNavKey(hWnd, false, wp)) {
+      return 0;
+    }
+    if (g_app && g_app->outBuf.active && !ctrl && wp != VK_SHIFT && wp != VK_CONTROL) {
+      g_app->outBuf.allSelected = false;
+    }
+  }
   if (msg == WM_SETCURSOR && g_app && !g_app->outCandidates.empty()) {
     POINT pt{};
     if (GetCursorPos(&pt) && ScreenToClient(hWnd, &pt)) {
@@ -1623,7 +2419,11 @@ void RunTextConvert(bool force) {
     SetWindowTextW(g_app->hLblTextStatus, s.noShareWarn);
     return;
   }
-  std::string inUtf8 = ReadRichEditUtf8(g_app->hEditInText);
+  if (g_app->inBuf.active) {
+    CommitVirtualInputEdit();
+  }
+  std::string inUtf8 = g_app->inBuf.active ? WideToUtf8(g_app->inBuf.fullText)
+                                           : ReadRichEditUtf8(g_app->hEditInText);
   if (!force && inUtf8.size() > kLiveConvertMaxChars) {
     SetWindowTextW(g_app->hLblTextStatus, s.textTooLarge);
     return;
@@ -1640,7 +2440,7 @@ void RunTextConvert(bool force) {
   WorkerScratch scratch;
   bool showCand = g_app->hChkCandidates &&
                   (SendMessageW(g_app->hChkCandidates, BM_GETCHECK, 0, 0) == BST_CHECKED);
-  bool analyzeCand = showCand && !inUtf8.empty() && inUtf8.size() <= kCandMaxBytes;
+  bool analyzeCand = showCand && !g_app->inBuf.active && !inUtf8.empty() && inUtf8.size() <= kCandMaxBytes;
   std::string outUtf8;
   AmbiguityResult ambRes;
   if (analyzeCand) {
@@ -1653,16 +2453,28 @@ void RunTextConvert(bool force) {
   double ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
 
   g_app->outCandidates.clear();
-  g_app->updatingTextOut = true;
-  std::wstring wIn = Utf8ToWide(inUtf8);
   std::wstring wOut = Utf8ToWide(outUtf8);
-  SetRichEditPlainText(g_app->hEditOutText, wOut);
+  const bool wantSeal = (cfgId == "t2seal" || cfgId == "s2seal" || ContainsSealPlane3(wOut));
+  g_app->sealViewActive = wantSeal && (g_app->hSealView != nullptr);
+  if (g_app->sealViewActive) {
+    SetSealViewText(wOut);
+  } else if (!g_app->sealViewText.empty()) {
+    g_app->sealViewText.clear();
+    if (g_app->sealLayout) { g_app->sealLayout->Release(); g_app->sealLayout = nullptr; }
+    g_app->sealContentH = 0;
+  }
+  LoadTextIntoOutput(std::move(wOut));
+  SyncVirtualLayoutAndBars();
 
   bool showDiff = (SendMessageW(g_app->hChkDiff, BM_GETCHECK, 0, 0) == BST_CHECKED);
-  if (showDiff && !wIn.empty() && inUtf8.size() <= kDiffMaxBytes) {
-    HighlightDiff(g_app->hEditInText, g_app->hEditOutText, wIn, wOut);
-  } else {
+  if (showDiff && !inUtf8.empty() && !g_app->inBuf.active && !g_app->outBuf.active &&
+      inUtf8.size() <= kDiffMaxBytes) {
+    std::wstring visA = CapDiffText(Utf8ToWide(inUtf8), kDiffMaxChars);
+    std::wstring visB = CapDiffText(Utf8ToWide(outUtf8), kDiffMaxChars);
+    HighlightDiff(g_app->hEditInText, g_app->hEditOutText, visA, visB);
+  } else if (g_app->inHasDiffStyle) {
     ClearRichEditFormatting(g_app->hEditInText);
+    g_app->inHasDiffStyle = false;
   }
 
   if (analyzeCand && !ambRes.ambiguities.empty()) {
@@ -1687,6 +2499,7 @@ void RunTextConvert(bool force) {
       StyleCandidateSpan(g_app->hEditOutText, chStart, chLen);
       g_app->outCandidates.push_back(std::move(gs));
     }
+    g_app->outHasStyle = true;
     CHARRANGE zero{0, 0};
     SendMessageW(g_app->hEditOutText, EM_EXSETSEL, 0, reinterpret_cast<LPARAM>(&zero));
     SendMessageW(g_app->hEditOutText, WM_SETREDRAW, TRUE, 0);
@@ -1738,19 +2551,19 @@ void RunTextConvert(bool force) {
                        + FormatBytesCompactW(inUtf8.size()) + L")";
   if (showCand && inUtf8.size() > kSegViewMaxBytes) {
     if (g_app->settings.uiLang == UiLang::En) {
-      swprintf(status, 192, L"Mode: %S | %s | %.2f s (Candidates >200 KB skipped)", cfgId.c_str(), szStr.c_str(), totalSec);
+      swprintf(status, 192, L"Mode: %S | %s | %.2f s (Total %.2f s, Candidates >200 KB skipped)", cfgId.c_str(), szStr.c_str(), convSec, totalSec);
     } else if (g_app->settings.uiLang == UiLang::ZhCn) {
-      swprintf(status, 192, L"模式：%S ｜ %s ｜ %.2f 秒（超过 200 KB 略过候选字）", cfgId.c_str(), szStr.c_str(), totalSec);
+      swprintf(status, 192, L"模式：%S ｜ %s ｜ 转换 %.2f 秒（含界面 %.2f 秒，超过 200 KB 略过候选字）", cfgId.c_str(), szStr.c_str(), convSec, totalSec);
     } else {
-      swprintf(status, 192, L"模式：%S ｜ %s ｜ %.2f 秒（超過 200 KB 略過候選字）", cfgId.c_str(), szStr.c_str(), totalSec);
+      swprintf(status, 192, L"模式：%S ｜ %s ｜ 轉換 %.2f 秒（含介面 %.2f 秒，超過 200 KB 略過候選字）", cfgId.c_str(), szStr.c_str(), convSec, totalSec);
     }
   } else if (showCand) {
     if (g_app->settings.uiLang == UiLang::En) {
-      swprintf(status, 192, L"%S | %s | %.2f s | %zu candidate(s)", cfgId.c_str(), szStr.c_str(), totalSec, g_app->outCandidates.size());
+      swprintf(status, 192, L"Mode: %S | %s | %.2f s (Total %.2f s) | %zu candidate(s)", cfgId.c_str(), szStr.c_str(), convSec, totalSec, g_app->outCandidates.size());
     } else if (g_app->settings.uiLang == UiLang::ZhCn) {
-      swprintf(status, 192, L"%S ｜ %s ｜ %.2f 秒 ｜ %zu 处候选字", cfgId.c_str(), szStr.c_str(), totalSec, g_app->outCandidates.size());
+      swprintf(status, 192, L"模式：%S ｜ %s ｜ 转换 %.2f 秒（含界面 %.2f 秒）｜ %zu 处候选字", cfgId.c_str(), szStr.c_str(), convSec, totalSec, g_app->outCandidates.size());
     } else {
-      swprintf(status, 192, L"%S ｜ %s ｜ %.2f 秒 ｜ %zu 處候選字", cfgId.c_str(), szStr.c_str(), totalSec, g_app->outCandidates.size());
+      swprintf(status, 192, L"模式：%S ｜ %s ｜ 轉換 %.2f 秒（含介面 %.2f 秒）｜ %zu 處候選字", cfgId.c_str(), szStr.c_str(), convSec, totalSec, g_app->outCandidates.size());
     }
   } else if (g_app->settings.uiLang == UiLang::En) {
     swprintf(status, 192, L"Mode: %S | %s | %.2f s (Total %.2f s)", cfgId.c_str(), szStr.c_str(), convSec, totalSec);
@@ -1762,65 +2575,169 @@ void RunTextConvert(bool force) {
   SetWindowTextW(g_app->hLblTextStatus, status);
 }
 
-void CopyTextToClipboard(const std::wstring& text) {
-  if (!OpenClipboard(g_app->hwnd)) return;
-  EmptyClipboard();
-  size_t bytes = (text.size() + 1) * sizeof(wchar_t);
-  HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, bytes);
-  if (hMem) {
-    void* ptr = GlobalLock(hMem);
-    if (ptr) {
-      std::memcpy(ptr, text.c_str(), bytes);
-      GlobalUnlock(hMem);
-      SetClipboardData(CF_UNICODETEXT, hMem);
-    } else {
-      GlobalFree(hMem);
-    }
-  }
-  CloseClipboard();
-}
-
-// Instant 0ms plain-text clipboard check (NO GlobalLock copy).
-// Rejects images/OLE (only allows CF_UNICODETEXT / CF_TEXT) and blocks > 4 MB text before RichEdit touches it.
+// Instant plain-text clipboard check; rejects images/OLE (CF_UNICODETEXT / CF_TEXT only).
+// Routes large pastes (>64K chars or >2000 lines) directly into VirtualTextBuffer.
 bool TryPastePlainTextChecked(HWND hEdit, HWND hOwner) {
+  auto showTotalTooLarge = [&](size_t totalBytes) {
+    double mb = static_cast<double>(totalBytes) / (1024.0 * 1024.0);
+    wchar_t msg[320];
+    if (g_app->settings.uiLang == UiLang::En) {
+      swprintf(msg, 320,
+               L"Total text after paste would be ~%.1f MB, exceeding the 256 MB limit.\r\n"
+               L"Please use the File Convert tab to convert as a file.", mb);
+    } else if (g_app->settings.uiLang == UiLang::ZhCn) {
+      swprintf(msg, 320,
+               L"粘贴后总大小约 %.1f MB，超过文字转换上限（256 MB）。\r\n"
+               L"请改用“文件转换”标签，以文件方式进行转换。", mb);
+    } else {
+      swprintf(msg, 320,
+               L"貼上後總大小約 %.1f MB，超過文字轉換上限（256 MB）。\r\n"
+               L"請改用「檔案轉換」分頁，以檔案方式進行轉換。", mb);
+    }
+    MessageBoxW(hOwner, msg, L"OpenCC Plus", MB_OK | MB_ICONINFORMATION);
+  };
+
   if (!OpenClipboard(hOwner)) return false;
   UINT fmt = 0;
   SIZE_T bytes = 0;
+  std::wstring pasted;
+  bool tooLarge = false;
+  size_t rawEstUtf8 = 0;
   if (IsClipboardFormatAvailable(CF_UNICODETEXT)) {
     HANDLE hUni = GetClipboardData(CF_UNICODETEXT);
-    if (hUni) { fmt = CF_UNICODETEXT; bytes = GlobalSize(hUni); }
+    if (hUni) {
+      fmt = CF_UNICODETEXT;
+      bytes = GlobalSize(hUni);
+      // Every UTF-16 code unit encodes to >= 1 UTF-8 byte (surrogate pairs 4 -> 4),
+      // so UTF-16 byte size > 2 * kTextPasteMaxBytes strictly guarantees UTF-8 > kTextPasteMaxBytes.
+      if (bytes > kTextPasteMaxBytes * 2) {
+        tooLarge = true;
+        rawEstUtf8 = bytes / sizeof(wchar_t);
+      } else {
+        const wchar_t* ptr = static_cast<const wchar_t*>(GlobalLock(hUni));
+        if (ptr) {
+          size_t maxW = bytes / sizeof(wchar_t);
+          size_t len = wcsnlen(ptr, maxW);
+          pasted.assign(ptr, len);
+          GlobalUnlock(hUni);
+        }
+      }
+    }
   } else if (IsClipboardFormatAvailable(CF_TEXT)) {
     HANDLE hAnsi = GetClipboardData(CF_TEXT);
-    if (hAnsi) { fmt = CF_TEXT; bytes = GlobalSize(hAnsi); }
+    if (hAnsi) {
+      fmt = CF_TEXT;
+      bytes = GlobalSize(hAnsi);
+      if (bytes > kTextPasteMaxBytes * 2) {
+        tooLarge = true;
+        rawEstUtf8 = bytes;
+      } else {
+        const char* ptr = static_cast<const char*>(GlobalLock(hAnsi));
+        if (ptr) {
+          size_t len = strnlen(ptr, bytes);
+          int wlen = MultiByteToWideChar(CP_ACP, 0, ptr, static_cast<int>(len), nullptr, 0);
+          if (wlen > 0) {
+            pasted.resize(static_cast<size_t>(wlen));
+            MultiByteToWideChar(CP_ACP, 0, ptr, static_cast<int>(len), pasted.data(), wlen);
+          }
+          GlobalUnlock(hAnsi);
+        }
+      }
+    }
   }
   CloseClipboard();
   if (fmt == 0) return false;  // Clipboard has no plain text (e.g. image/screenshot only) -> silently ignore
 
-  if (bytes > kTextPasteMaxBytes) {  // > 16 MB
-    double mb = static_cast<double>(bytes) / (1024.0 * 1024.0);
-    wchar_t msg[320];
-    if (g_app->settings.uiLang == UiLang::En) {
-      swprintf(msg, 320,
-               L"Clipboard text is ~%.1f MB, exceeding the 16 MB limit.\r\n"
-               L"Please use the File Convert tab to convert as a file.", mb);
-    } else if (g_app->settings.uiLang == UiLang::ZhCn) {
-      swprintf(msg, 320,
-               L"剪贴板内容约 %.1f MB，超过文字转换上限（16 MB）。\r\n"
-               L"请改用“文件转换”标签，以文件方式进行转换。", mb);
-    } else {
-      swprintf(msg, 320,
-               L"剪貼簿內容約 %.1f MB，超過文字轉換上限（16 MB）。\r\n"
-               L"請改用「檔案轉換」分頁，以檔案方式進行轉換。", mb);
-    }
-    MessageBoxW(hOwner, msg, L"OpenCC Plus", MB_OK | MB_ICONINFORMATION);
+  if (tooLarge) {
+    showTotalTooLarge(rawEstUtf8);
     return false;
   }
+
+  size_t pastedUtf8 = VirtualTextBuffer::ComputeUtf8ByteLen(pasted);
+  if (g_app && hEdit == g_app->hEditInText) {
+    if (g_app->inBuf.active) {
+      CommitVirtualInputEdit();
+      if (g_app->inBuf.allSelected) {
+        if (pastedUtf8 > kTextPasteMaxBytes) {
+          showTotalTooLarge(pastedUtf8);
+          return false;
+        }
+        LoadTextIntoInput(std::move(pasted));
+      } else {
+        CHARRANGE sel{};
+        SendMessageW(hEdit, EM_EXGETSEL, 0, reinterpret_cast<LPARAM>(&sel));
+        size_t gStart = std::min(g_app->inBuf.fullText.size(),
+                                 g_app->inBuf.sliceStartChar + static_cast<size_t>(std::max<LONG>(0, sel.cpMin)));
+        size_t gEnd = std::min(g_app->inBuf.fullText.size(),
+                               g_app->inBuf.sliceStartChar + static_cast<size_t>(std::max<LONG>(0, sel.cpMax)));
+        if (gEnd < gStart) gEnd = gStart;
+        size_t replacedUtf8 = (gEnd > gStart)
+                                  ? VirtualTextBuffer::ComputeUtf8ByteLen(
+                                        std::wstring_view(g_app->inBuf.fullText).substr(gStart, gEnd - gStart))
+                                  : 0;
+        size_t baseBytes = (g_app->inBuf.utf8Bytes >= replacedUtf8)
+                               ? (g_app->inBuf.utf8Bytes - replacedUtf8)
+                               : 0;
+        size_t projectedBytes = baseBytes + pastedUtf8;
+        if (projectedBytes > kTextPasteMaxBytes) {
+          showTotalTooLarge(projectedBytes);
+          return false;
+        }
+        g_app->inBuf.SpliceAt(gStart, gEnd, pasted);
+        UpdateVirtualScrollBar(g_app->hScrollIn, g_app->inBuf, hEdit);
+        LoadVirtualSlice(true, g_app->inBuf.topUnit, false);
+        UpdateSegViewAvailability();
+      }
+      return true;
+    }
+    std::wstring existing = ReadRichEditWide(hEdit, true);
+    CHARRANGE sel{};
+    SendMessageW(hEdit, EM_EXGETSEL, 0, reinterpret_cast<LPARAM>(&sel));
+    size_t s0 = std::min(existing.size(), static_cast<size_t>(std::max<LONG>(0, sel.cpMin)));
+    size_t s1 = std::min(existing.size(), static_cast<size_t>(std::max<LONG>(0, sel.cpMax)));
+    if (s1 < s0) s1 = s0;
+    size_t curUtf8 = VirtualTextBuffer::ComputeUtf8ByteLen(existing);
+    size_t replacedUtf8 = (s1 > s0)
+                              ? VirtualTextBuffer::ComputeUtf8ByteLen(std::wstring_view(existing).substr(s0, s1 - s0))
+                              : 0;
+    size_t baseBytes = (curUtf8 >= replacedUtf8) ? (curUtf8 - replacedUtf8) : 0;
+    size_t projectedBytes = baseBytes + pastedUtf8;
+    if (projectedBytes > kTextPasteMaxBytes) {
+      showTotalTooLarge(projectedBytes);
+      return false;
+    }
+    if (VirtualTextBuffer::ShouldActivate(pasted) ||
+        (existing.size() - (s1 - s0) + pasted.size() > VirtualTextBuffer::kVirtualThresholdChars)) {
+      existing.replace(s0, s1 - s0, pasted);
+      LoadTextIntoInput(std::move(existing));
+      return true;
+    }
+  } else if (pastedUtf8 > kTextPasteMaxBytes) {
+    showTotalTooLarge(pastedUtf8);
+    return false;
+  }
+
   SendMessageW(hEdit, EM_PASTESPECIAL, static_cast<WPARAM>(fmt), 0);
   return true;
 }
 
 LRESULT CALLBACK RichEditInSubclassProc(HWND hWnd, UINT msg, WPARAM wp, LPARAM lp,
                                         UINT_PTR /*uIdSubclass*/, DWORD_PTR /*dwRefData*/) {
+  if (msg == WM_MOUSEWHEEL && g_app && g_app->inBuf.active) {
+    int delta = GET_WHEEL_DELTA_WPARAM(wp);
+    int lines = -(delta / WHEEL_DELTA) * 3;
+    if (lines != 0) {
+      size_t maxTop = g_app->inBuf.MaxTopUnit(EstimateVisibleUnits(hWnd));
+      long long next = static_cast<long long>(g_app->inBuf.topUnit) + lines;
+      if (next < 0) next = 0;
+      if (next > static_cast<long long>(maxTop)) next = static_cast<long long>(maxTop);
+      LoadVirtualSlice(true, static_cast<size_t>(next), true);
+    }
+    return 0;
+  }
+  if (msg == WM_COPY && TryHandleVirtualCopy(hWnd, true)) {
+    return 0;
+  }
   if (msg == WM_PASTE) {
     TryPastePlainTextChecked(hWnd, g_app ? g_app->hwnd : hWnd);
     return 0;
@@ -1837,6 +2754,21 @@ LRESULT CALLBACK RichEditInSubclassProc(HWND hWnd, UINT msg, WPARAM wp, LPARAM l
     if ((ctrl && (wp == 'V' || wp == 'v')) || (shift && wp == VK_INSERT)) {
       TryPastePlainTextChecked(hWnd, g_app ? g_app->hwnd : hWnd);
       return 0;
+    }
+    if (g_app && g_app->inBuf.active && ctrl && (wp == 'A' || wp == 'a')) {
+      g_app->inBuf.allSelected = true;
+      return DefSubclassProc(hWnd, msg, wp, lp);
+    }
+    if (ctrl && (wp == 'C' || wp == 'c') && TryHandleVirtualCopy(hWnd, true)) {
+      return 0;
+    }
+    if (HandleVirtualNavKey(hWnd, true, wp)) {
+      return 0;
+    }
+    if (g_app && g_app->inBuf.active && !ctrl && wp != VK_SHIFT && wp != VK_CONTROL &&
+        wp != VK_LEFT && wp != VK_RIGHT && wp != VK_UP && wp != VK_DOWN &&
+        wp != VK_HOME && wp != VK_END) {
+      g_app->inBuf.allSelected = false;
     }
   }
   return DefSubclassProc(hWnd, msg, wp, lp);
@@ -2423,6 +3355,12 @@ void ApplyUiLanguage() {
   SetWindowTextW(g_app->hBtnClearIn, s.clear);
   SetWindowTextW(g_app->hLblOutText, s.outTextTitle);
   SetWindowTextW(g_app->hBtnCopyOut, g_app->copyOutFlash ? s.copied : s.copy);
+  if (g_app->hCbOutFont && SendMessageW(g_app->hCbOutFont, CB_GETCOUNT, 0, 0) > 0) {
+    LRESULT curSel = SendMessageW(g_app->hCbOutFont, CB_GETCURSEL, 0, 0);
+    SendMessageW(g_app->hCbOutFont, CB_DELETESTRING, 0, 0);
+    SendMessageW(g_app->hCbOutFont, CB_INSERTSTRING, 0, reinterpret_cast<LPARAM>(DefaultFontLabel()));
+    SendMessageW(g_app->hCbOutFont, CB_SETCURSEL, (curSel >= 0) ? curSel : 0, 0);
+  }
   SetWindowTextW(g_app->hBtnSwapText, s.swap);
   SetWindowTextW(g_app->hChkLive, s.liveConv);
   SetWindowTextW(g_app->hBtnConvertNow, s.convertNow);
@@ -2456,11 +3394,24 @@ void ShowTab(int tab) {
   bool segVis = (tab == 1) && (SendMessageW(g_app->hChkSegView, BM_GETCHECK, 0, 0) == BST_CHECKED);
   HWND textCtrls[] = {
       g_app->hLblInText, g_app->hBtnPasteIn, g_app->hBtnCopyIn, g_app->hBtnClearIn, g_app->hEditInText,
-      g_app->hLblOutText, g_app->hBtnCopyOut, g_app->hBtnSwapText, g_app->hEditOutText,
+      g_app->hLblOutText, g_app->hCbOutFont, g_app->hBtnCopyOut, g_app->hBtnSwapText, g_app->hEditOutText,
       g_app->hChkLive, g_app->hBtnConvertNow, g_app->hChkDiff, g_app->hChkSegView,
       g_app->hChkCandidates, g_app->hLblTextStatus};
   for (HWND h : textCtrls) ShowWindow(h, tShow);
   ShowWindow(g_app->hEditSegView, segVis ? SW_SHOW : SW_HIDE);
+  if (g_app->hScrollIn) {
+    ShowWindow(g_app->hScrollIn, (tab == 1 && g_app->inBuf.active) ? SW_SHOW : SW_HIDE);
+  }
+  if (g_app->sealViewActive && g_app->hSealView) {
+    ShowWindow(g_app->hEditOutText, SW_HIDE);
+    if (g_app->hScrollOut) ShowWindow(g_app->hScrollOut, SW_HIDE);
+    ShowWindow(g_app->hSealView, (tab == 1) ? SW_SHOW : SW_HIDE);
+  } else {
+    if (g_app->hSealView) ShowWindow(g_app->hSealView, SW_HIDE);
+    if (g_app->hScrollOut) {
+      ShowWindow(g_app->hScrollOut, (tab == 1 && g_app->outBuf.active) ? SW_SHOW : SW_HIDE);
+    }
+  }
 
   SetClassLongPtrW(g_app->hwnd, GCLP_HBRBACKGROUND, reinterpret_cast<LONG_PTR>(CurBgBrush()));
   RedrawWindow(g_app->hwnd, nullptr, nullptr,
@@ -2564,21 +3515,40 @@ void LayoutControls(int w, int h) {
     int ty = topY + S(2);
     int halfW = (cw - S(12)) / 2;
     int rx = m + halfW + S(12);
+    int sbW = GetSystemMetrics(SM_CXVSCROLL);
     bool showSeg = (SendMessageW(g_app->hChkSegView, BM_GETCHECK, 0, 0) == BST_CHECKED);
     int segH = showSeg ? S(96) : 0;
     int edY = ty + S(34);
     int edH = std::max(S(140), bodyH - S(116) - (showSeg ? segH + S(8) : 0));
 
-    MoveWindow(g_app->hLblInText, m, ty + S(6), S(300), S(22), TRUE);
+    MoveWindow(g_app->hLblInText, m, ty + S(6), std::max(S(120), halfW - S(224)), S(22), TRUE);
     MoveWindow(g_app->hBtnClearIn, m + halfW - S(68), ty, S(68), S(28), TRUE);
     MoveWindow(g_app->hBtnCopyIn, m + halfW - S(142), ty, S(68), S(28), TRUE);
     MoveWindow(g_app->hBtnPasteIn, m + halfW - S(216), ty, S(68), S(28), TRUE);
-    MoveWindow(g_app->hEditInText, m, edY, halfW, edH, TRUE);
+    if (g_app->inBuf.active && g_app->hScrollIn) {
+      MoveWindow(g_app->hEditInText, m, edY, halfW - sbW, edH, TRUE);
+      MoveWindow(g_app->hScrollIn, m + halfW - sbW, edY, sbW, edH, TRUE);
+    } else {
+      MoveWindow(g_app->hEditInText, m, edY, halfW, edH, TRUE);
+    }
 
-    MoveWindow(g_app->hLblOutText, rx, ty + S(6), S(150), S(22), TRUE);
+    int fontCbW = std::min(S(172), std::max(S(110), halfW - S(296)));
+    int fontCbX = rx + halfW - S(174) - fontCbW;
+    MoveWindow(g_app->hLblOutText, rx, ty + S(6), std::max(S(88), fontCbX - rx - S(6)), S(22), TRUE);
+    if (g_app->hCbOutFont) {
+      MoveWindow(g_app->hCbOutFont, fontCbX, ty + S(1), fontCbW, S(240), TRUE);
+    }
     MoveWindow(g_app->hBtnSwapText, rx + halfW - S(92), ty, S(92), S(28), TRUE);
     MoveWindow(g_app->hBtnCopyOut, rx + halfW - S(166), ty, S(68), S(28), TRUE);
-    MoveWindow(g_app->hEditOutText, rx, edY, halfW, edH, TRUE);
+    if (g_app->outBuf.active && g_app->hScrollOut) {
+      MoveWindow(g_app->hEditOutText, rx, edY, halfW - sbW, edH, TRUE);
+      MoveWindow(g_app->hScrollOut, rx + halfW - sbW, edY, sbW, edH, TRUE);
+    } else {
+      MoveWindow(g_app->hEditOutText, rx, edY, halfW, edH, TRUE);
+    }
+    if (g_app->hSealView) {
+      MoveWindow(g_app->hSealView, rx, edY, halfW, edH, TRUE);
+    }
 
     int barY = edY + edH + S(8);
     if (showSeg) {
@@ -3217,18 +4187,58 @@ void CreateMainControls(HWND hwnd) {
   g_app->hEditInText = mk(g_app->richEditClass, L"", ES_MULTILINE | ES_WANTRETURN | WS_VSCROLL | ES_AUTOVSCROLL,
                           WS_EX_CLIENTEDGE, ID_EDIT_IN_TEXT);
   SetWindowTheme(g_app->hEditInText, L"", L"");
+  InitRichEditDefaults(g_app->hEditInText);
   SendMessageW(g_app->hEditInText, EM_SETEVENTMASK, 0, ENM_CHANGE);
   SendMessageW(g_app->hEditInText, EM_EXLIMITTEXT, 0, static_cast<LPARAM>(kTextPasteMaxBytes));
   SetWindowSubclass(g_app->hEditInText, RichEditInSubclassProc, 1, 0);
+  g_app->hScrollIn = mk(L"SCROLLBAR", L"", SBS_VERT, 0, ID_SCROLL_IN);
+  SetWindowTheme(g_app->hScrollIn, L"", L"");
+  ShowWindow(g_app->hScrollIn, SW_HIDE);
 
   g_app->hLblOutText = mk(L"STATIC", L"", 0, 0, ID_LBL_OUT_TEXT, g_app->fontBold);
+  g_app->hCbOutFont = mk(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL, 0, ID_CB_OUT_FONT, g_app->fontSmall);
+  g_app->outFontList = EnumChineseAndSealFonts(hwnd);
+  SendMessageW(g_app->hCbOutFont, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(DefaultFontLabel()));
+  int selFontIdx = 0;
+  std::wstring savedFontW = Utf8ToWide(g_app->settings.outFont);
+  for (size_t i = 0; i < g_app->outFontList.size(); ++i) {
+    SendMessageW(g_app->hCbOutFont, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(g_app->outFontList[i].c_str()));
+    if (!savedFontW.empty() && g_app->outFontList[i] == savedFontW) {
+      selFontIdx = static_cast<int>(i + 1);
+    }
+  }
+  SendMessageW(g_app->hCbOutFont, CB_SETCURSEL, selFontIdx, 0);
+  if (selFontIdx == 0 && !g_app->settings.outFont.empty()) {
+    g_app->settings.outFont.clear();
+  }
   g_app->hBtnCopyOut = mk(L"BUTTON", L"", BS_OWNERDRAW, 0, ID_BTN_COPY_OUT);
   g_app->hBtnSwapText = mk(L"BUTTON", L"", BS_OWNERDRAW, 0, ID_BTN_SWAP_TEXT);
   g_app->hEditOutText = mk(g_app->richEditClass, L"", ES_MULTILINE | ES_READONLY | WS_VSCROLL | ES_AUTOVSCROLL,
                            WS_EX_CLIENTEDGE, ID_EDIT_OUT_TEXT);
   SetWindowTheme(g_app->hEditOutText, L"", L"");
+  InitRichEditDefaults(g_app->hEditOutText);
   SendMessageW(g_app->hEditOutText, EM_EXLIMITTEXT, 0, static_cast<LPARAM>(kTextPasteMaxBytes));
   SetWindowSubclass(g_app->hEditOutText, RichEditOutSubclassProc, 2, 0);
+  g_app->hScrollOut = mk(L"SCROLLBAR", L"", SBS_VERT, 0, ID_SCROLL_OUT);
+  SetWindowTheme(g_app->hScrollOut, L"", L"");
+  ShowWindow(g_app->hScrollOut, SW_HIDE);
+
+  {
+    WNDCLASSEXW swc{};
+    swc.cbSize = sizeof(swc);
+    swc.lpfnWndProc = SealViewProc;
+    swc.hInstance = GetModuleHandleW(nullptr);
+    swc.hCursor = LoadCursorW(nullptr, IDC_IBEAM);
+    swc.lpszClassName = L"OpenCCPlusSealViewW";
+    RegisterClassExW(&swc);
+    g_app->hSealView = CreateWindowExW(
+        WS_EX_CLIENTEDGE, L"OpenCCPlusSealViewW", L"",
+        WS_CHILD | WS_VSCROLL | WS_TABSTOP, 0, 0, 100, 100,
+        hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(ID_SEAL_VIEW)),
+        GetModuleHandleW(nullptr), nullptr);
+    SetWindowTheme(g_app->hSealView, L"", L"");
+    ShowWindow(g_app->hSealView, SW_HIDE);
+  }
 
   g_app->hChkLive = mk(L"BUTTON", L"", BS_AUTOCHECKBOX, 0, ID_CHK_LIVE);
   SendMessageW(g_app->hChkLive, BM_SETCHECK, BST_UNCHECKED, 0);
@@ -3241,6 +4251,7 @@ void CreateMainControls(HWND hwnd) {
   g_app->hEditSegView = mk(g_app->richEditClass, L"", ES_MULTILINE | ES_READONLY | WS_VSCROLL | ES_AUTOVSCROLL,
                            WS_EX_CLIENTEDGE, ID_EDIT_SEG_VIEW);
   SetWindowTheme(g_app->hEditSegView, L"", L"");
+  InitRichEditDefaults(g_app->hEditSegView);
   g_app->hLblTextStatus = mk(L"STATIC", L"", 0, 0, ID_LBL_TEXT_STATUS, g_app->fontSmall);
 
   // Footer
@@ -3407,10 +4418,50 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       return 0;
     }
 
+    case WM_VSCROLL: {
+      HWND hSb = reinterpret_cast<HWND>(lp);
+      if (g_app && (hSb == g_app->hScrollIn || hSb == g_app->hScrollOut)) {
+        bool isInput = (hSb == g_app->hScrollIn);
+        VirtualTextBuffer& buf = isInput ? g_app->inBuf : g_app->outBuf;
+        HWND hEdit = isInput ? g_app->hEditInText : g_app->hEditOutText;
+        if (buf.active) {
+          size_t vis = EstimateVisibleUnits(hEdit);
+          size_t maxTop = buf.MaxTopUnit(vis);
+          size_t cur = buf.topUnit;
+          size_t next = cur;
+          SCROLLINFO si{};
+          si.cbSize = sizeof(si);
+          si.fMask = SIF_TRACKPOS | SIF_POS;
+          GetScrollInfo(hSb, SB_CTL, &si);
+          switch (LOWORD(wp)) {
+            case SB_LINEUP: next = (cur > 1) ? (cur - 1) : 0; break;
+            case SB_LINEDOWN: next = std::min(maxTop, cur + 1); break;
+            case SB_PAGEUP: next = (cur > vis) ? (cur - vis) : 0; break;
+            case SB_PAGEDOWN: next = std::min(maxTop, cur + vis); break;
+            case SB_TOP: next = 0; break;
+            case SB_BOTTOM: next = maxTop; break;
+            case SB_THUMBTRACK:
+            case SB_THUMBPOSITION:
+              next = std::min(maxTop, static_cast<size_t>(std::max(0, si.nTrackPos)));
+              break;
+            default:
+              return 0;
+          }
+          if (next != cur) {
+            LoadVirtualSlice(isInput, next, true);
+          }
+        }
+      }
+      return 0;
+    }
+
     case WM_TIMER: {
       if (wp == kTimerLiveConvert) {
         KillTimer(hwnd, kTimerLiveConvert);
         if (g_app->activeTab == 1) RunTextConvert(false);
+      } else if (wp == kTimerVirtualSync) {
+        KillTimer(hwnd, kTimerVirtualSync);
+        CommitVirtualInputEdit();
       } else if (wp == kTimerCopyResetLeft) {
         KillTimer(hwnd, kTimerCopyResetLeft);
         g_app->copyInFlash = false;
@@ -3476,9 +4527,15 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       int code = HIWORD(wp);
 
       if (id == ID_EDIT_IN_TEXT && code == EN_CHANGE && !g_app->updatingTextOut) {
-        UpdateSegViewAvailability();
-        if (SendMessageW(g_app->hChkLive, BM_GETCHECK, 0, 0) == BST_CHECKED) {
-          SetTimer(hwnd, kTimerLiveConvert, 180, nullptr);
+        if (g_app->inBuf.active) {
+          g_app->inBuf.sliceDirty = true;
+          g_app->inBuf.allSelected = false;
+          SetTimer(hwnd, kTimerVirtualSync, 150, nullptr);
+        } else {
+          UpdateSegViewAvailability();
+          if (SendMessageW(g_app->hChkLive, BM_GETCHECK, 0, 0) == BST_CHECKED) {
+            SetTimer(hwnd, kTimerLiveConvert, 180, nullptr);
+          }
         }
         return 0;
       }
@@ -3636,15 +4693,30 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
           break;
         }
         case ID_BTN_COPY_IN:
-          CopyTextToClipboard(Utf8ToWide(ReadRichEditUtf8(g_app->hEditInText)));
+          if (g_app->inBuf.active) {
+            CommitVirtualInputEdit();
+            CopyTextToClipboard(g_app->inBuf.fullText);
+          } else {
+            CopyTextToClipboard(ReadRichEditWide(g_app->hEditInText, false));
+          }
           g_app->copyInFlash = true;
           SetWindowTextW(g_app->hBtnCopyIn, SStr().copied);
           InvalidateRect(g_app->hBtnCopyIn, nullptr, TRUE);
           SetTimer(hwnd, kTimerCopyResetLeft, 1200, nullptr);
           break;
         case ID_BTN_CLEAR_IN:
+          KillTimer(hwnd, kTimerVirtualSync);
           g_app->updatingTextOut = true;
           g_app->outCandidates.clear();
+          g_app->sealViewActive = false;
+          g_app->sealViewText.clear();
+          if (g_app->sealLayout) { g_app->sealLayout->Release(); g_app->sealLayout = nullptr; }
+          g_app->sealContentH = 0;
+          g_app->inBuf.Clear();
+          g_app->outBuf.Clear();
+          g_app->inHasDiffStyle = false;
+          g_app->outHasStyle = false;
+          SyncVirtualLayoutAndBars();
           SetRichEditPlainText(g_app->hEditInText, L"");
           SetRichEditPlainText(g_app->hEditOutText, L"");
           if (g_app->hEditSegView && IsWindowVisible(g_app->hEditSegView)) {
@@ -3655,17 +4727,36 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
           SetWindowTextW(g_app->hLblTextStatus, SStr().textCleared);
           break;
         case ID_BTN_COPY_OUT:
-          CopyTextToClipboard(Utf8ToWide(ReadRichEditUtf8(g_app->hEditOutText)));
+          if (g_app->outBuf.active) {
+            CopyTextToClipboard(g_app->outBuf.fullText);
+          } else {
+            CopyTextToClipboard(ReadRichEditWide(g_app->hEditOutText, false));
+          }
           g_app->copyOutFlash = true;
           SetWindowTextW(g_app->hBtnCopyOut, SStr().copied);
           InvalidateRect(g_app->hBtnCopyOut, nullptr, TRUE);
           SetTimer(hwnd, kTimerCopyResetRight, 1200, nullptr);
           break;
+        case ID_CB_OUT_FONT:
+          if (code == CBN_SELCHANGE) {
+            int sel = static_cast<int>(SendMessageW(g_app->hCbOutFont, CB_GETCURSEL, 0, 0));
+            if (sel <= 0 || static_cast<size_t>(sel - 1) >= g_app->outFontList.size()) {
+              g_app->settings.outFont.clear();
+            } else {
+              g_app->settings.outFont = WideToUtf8(g_app->outFontList[static_cast<size_t>(sel - 1)]);
+            }
+            SaveGuiSettings(g_app->settings);
+            ApplyOutputFont(g_app->hEditOutText, true);
+            if (g_app->sealViewActive && g_app->hSealView) {
+              RebuildSealLayout();
+              InvalidateRect(g_app->hSealView, nullptr, FALSE);
+            }
+          }
+          break;
         case ID_BTN_SWAP_TEXT: {
-          std::wstring outText = Utf8ToWide(ReadRichEditUtf8(g_app->hEditOutText));
-          g_app->updatingTextOut = true;
-          SetRichEditPlainText(g_app->hEditInText, outText);
-          g_app->updatingTextOut = false;
+          std::wstring outText = g_app->outBuf.active ? g_app->outBuf.fullText
+                                                      : ReadRichEditWide(g_app->hEditOutText, false);
+          LoadTextIntoInput(std::move(outText));
           SendMessageW(hwnd, WM_COMMAND, ID_BTN_SWAP_LANG, 0);
           RunTextConvert(true);
           break;
@@ -3681,7 +4772,26 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
           RunTextConvert(true);
           break;
         case ID_CHK_DIFF:
-          RunTextConvert(false);
+          if (g_app->inBuf.active || g_app->outBuf.active) {
+            if (SendMessageW(g_app->hChkDiff, BM_GETCHECK, 0, 0) == BST_CHECKED) {
+              if (!g_app->outBuf.active && !g_app->inBuf.fullText.empty()) {
+                RunTextConvert(true);
+              } else {
+                LoadVirtualSlice(true, g_app->inBuf.topUnit, true);
+              }
+            } else {
+              if (g_app->inHasDiffStyle) {
+                ClearRichEditFormatting(g_app->hEditInText);
+                g_app->inHasDiffStyle = false;
+              }
+              if (g_app->outHasStyle) {
+                ClearRichEditFormatting(g_app->hEditOutText);
+                g_app->outHasStyle = false;
+              }
+            }
+          } else {
+            RunTextConvert(false);
+          }
           break;
         case ID_CHK_SEG_VIEW: {
           RECT rc; GetClientRect(hwnd, &rc);
@@ -3722,6 +4832,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
     case WM_DESTROY:
       if (g_app->worker.joinable()) g_app->worker.join();
+      ReleaseSealD2DResources();
       PostQuitMessage(0);
       return 0;
   }

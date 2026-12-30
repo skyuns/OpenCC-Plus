@@ -20,7 +20,7 @@
 
 namespace {
 
-constexpr const char* kAppVersion = "0.0.5.3";
+constexpr const char* kAppVersion = "0.0.5.4";
 
 enum class OutputMode { Convert, Segmentation, Inspect, Ambiguities };
 
