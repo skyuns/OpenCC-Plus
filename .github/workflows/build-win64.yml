@@ -49,7 +49,7 @@ jobs:
             src/main.cpp src/gui_win32.cpp src/ocd2_loader.cpp src/fast_jieba.cpp \
             src/config_engine.cpp src/stream_engine.cpp src/encoding.cpp /tmp/opencc_plus.res \
             /tmp/marisa-build/libmarisa.a \
-            -lcomctl32 -lcomdlg32 -lshell32 -lversion -lole32 -lshlwapi -lgdi32 -luser32 -luxtheme \
+            -lcomctl32 -lcomdlg32 -lshell32 -lversion -lole32 -lshlwapi -lgdi32 -luser32 -luxtheme -ld2d1 -ldwrite \
             -o opencc-plus.exe
           ls -lh opencc-plus.exe
 
