@@ -918,7 +918,10 @@ void SaveGuiSettings(const GuiSettings& st) {
 
 void AppendLogIfEnabled(const std::string& line) {
   if (!g_app || !g_app->settings.writeLog) return;
-  std::string path = g_app->exeDir + "\\opencc-plus.log";
+  std::string iniPath = GetIniPath();
+  size_t sep = iniPath.find_last_of("\\/");
+  std::string dir = (sep != std::string::npos) ? iniPath.substr(0, sep) : g_app->exeDir;
+  std::string path = dir + "\\opencc-plus.log";
   bool needBom = !IsRegularFileUtf8(path);
   FILE* fp = OpenFileUtf8(path, "ab");
   if (!fp) return;
