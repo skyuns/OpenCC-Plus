@@ -257,7 +257,7 @@ const UiStrings kStrZhTw = {
     L"寫入紀錄檔 (opencc-plus.log)",
     L"恢復預設", L"儲存", L"取消",
     L"副檔名警告",
-    L"偵測到可能為二進位或可執行檔的副檔名：\r\n%s\r\n轉換這類檔案可能會損壞檔案內容。確定仍要儲存嗎？",
+    L"偵測到可能為二進位或可執行檔的副檔名：\r\n%ls\r\n轉換這類檔案可能會損壞檔案內容。確定仍要儲存嗎？",
     L"關於 OpenCC Plus",
     L"• 相容官方 OpenCC 1.1.x 以上（支援 .ocd2 與舊版 .utf8 結巴詞庫）。\r\n"
     L"• 帶參數啟動走純 CLI 模式（不讀取 opencc-plus.ini）；雙擊直接開啟圖形介面。\r\n"
@@ -305,7 +305,7 @@ const UiStrings kStrZhCn = {
     L"写入记录文件 (opencc-plus.log)",
     L"恢复默认", L"保存", L"取消",
     L"扩展名警告",
-    L"检测到可能为二进制或可执行文件的扩展名：\r\n%s\r\n转换这类文件可能会损坏文件内容。确定仍要保存吗？",
+    L"检测到可能为二进制或可执行文件的扩展名：\r\n%ls\r\n转换这类文件可能会损坏文件内容。确定仍要保存吗？",
     L"关于 OpenCC Plus",
     L"• 兼容官方 OpenCC 1.1.x 以上（支持 .ocd2 与旧版 .utf8 结巴词库）。\r\n"
     L"• 带参数启动走纯 CLI 模式（不读取 opencc-plus.ini）；双击直接打开图形界面。\r\n"
@@ -353,7 +353,7 @@ const UiStrings kStrEn = {
     L"Write conversion log (opencc-plus.log)",
     L"Reset Defaults", L"Save", L"Cancel",
     L"Extension Warning",
-    L"Detected binary/executable extensions:\r\n%s\r\nConverting these may corrupt files. Save anyway?",
+    L"Detected binary/executable extensions:\r\n%ls\r\nConverting these may corrupt files. Save anyway?",
     L"About OpenCC Plus",
     L"• Compatible with official OpenCC 1.1.x+ (supports .ocd2 & legacy .utf8\r\n"
     L"   Jieba dicts).\r\n"
