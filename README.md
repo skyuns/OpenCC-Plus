@@ -178,7 +178,7 @@
 > 註：不支援早期 OpenCC 1.0.x 的 `.ocd`（Darts-Clone）格式。
 
 - **直接引用之官方相依套件**：`BYVoid/OpenCC` repo 內附之 `deps/rapidjson-1.1.0`（JSON 解析）與 `deps/marisa-0.3.1`（Trie 索引）。
-- **第三方 ZIP 解壓套件**：`miniz 3.1.2`（[MIT License](src/third_party/miniz_LICENSE)），用於 `--resource-zip` 直接讀取壓縮資源包；官方 OpenCC 僅接受 `STORED`（不壓縮），OpenCC Plus 額外支援 `DEFLATE` 壓縮條目。
+- **第三方 ZIP 解壓套件**：`miniz 3.1.2`（[MIT License](src/third_party/miniz_LICENSE)），用於 `--resource-zip` 直接讀取壓縮資源包；官方 OpenCC 規定檔案須平放於 ZIP 根目錄且僅接受 `STORED`（不壓縮），OpenCC Plus 不限目錄層級（根目錄或任意子目錄皆可自動匹配）並同時支援 `STORED` 與 `DEFLATE` 壓縮。
 - **對齊官方規格與邏輯**：
   - `.ocd2` 二進位字典格式（`OPENCC_MARISA_0.2.5` + `SerializedValues`）讀取方式。
   - `.json` 設定管線（`normalization`、`segmentation`、`conversion_chain`、`group`、`inline`、`may_output_tofu`）語意與群組優先順序。

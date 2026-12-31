@@ -186,9 +186,17 @@ void WriteMeasuredResultJson(const std::string& path,
   rapidjson::PrettyWriter<rapidjson::StringBuffer> w(buf);
   (void)lineByLine;
   const char* m = "line_by_line";
-  if (mode == OutputMode::Segmentation) m = "segmentation";
-  else if (mode == OutputMode::Inspect) m = "inspect";
-  else if (mode == OutputMode::Ambiguities) m = "ambiguities";
+  const char* om = "convert";
+  if (mode == OutputMode::Segmentation) {
+    m = "segmentation";
+    om = "segmentation";
+  } else if (mode == OutputMode::Inspect) {
+    m = "inspect";
+    om = "inspect";
+  } else if (mode == OutputMode::Ambiguities) {
+    m = "ambiguities";
+    om = "ambiguities";
+  }
   w.StartObject();
   w.Key("config");
   w.String(configArg.data(), static_cast<rapidjson::SizeType>(configArg.size()));
@@ -201,7 +209,7 @@ void WriteMeasuredResultJson(const std::string& path,
   w.Key("mode");
   w.String(m);
   w.Key("output_mode");
-  w.String(m);
+  w.String(om);
   w.Key("load_ms");
   w.Double(loadMs);
   w.Key("convert_ms");
