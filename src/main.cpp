@@ -40,11 +40,17 @@ bool ParseStrictUInt(const std::string& s, size_t minVal, size_t maxVal, size_t&
 }
 
 void PrintUsage(const char* prog, std::ostream& os = std::cout) {
+  std::string progName = prog ? prog : "opencc-plus";
+  size_t slashPos = progName.find_last_of("/\\");
+  if (slashPos != std::string::npos) {
+    progName = progName.substr(slashPos + 1);
+  }
   os
       << "OpenCC Plus v" << kAppVersion << "\n"
       << "Author: skyuns\n"
       << "License: Apache-2.0 (includes miniz, MIT License)\n"
-      << "Usage: " << prog << " [options]\n"
+      << "Project: https://github.com/skyuns/OpenCC-Plus\n"
+      << "Usage: " << progName << " [options]\n"
       << "  -c, --config <file>                  Configuration file (e.g. tw2sp_jieba.json)\n"
       << "  -i, --input <file>                   Input file (default: stdin)\n"
       << "  -o, --output <file>                  Output file (default: stdout)\n"
@@ -178,7 +184,8 @@ void WriteMeasuredResultJson(const std::string& path,
                              OutputMode mode) {
   rapidjson::StringBuffer buf;
   rapidjson::PrettyWriter<rapidjson::StringBuffer> w(buf);
-  const char* m = "convert";
+  (void)lineByLine;
+  const char* m = "line_by_line";
   if (mode == OutputMode::Segmentation) m = "segmentation";
   else if (mode == OutputMode::Inspect) m = "inspect";
   else if (mode == OutputMode::Ambiguities) m = "ambiguities";
@@ -207,8 +214,6 @@ void WriteMeasuredResultJson(const std::string& path,
   w.Uint64(inputBytes);
   w.Key("output_bytes");
   w.Uint64(outputBytes);
-  w.Key("line_by_line");
-  w.Bool(lineByLine);
   w.EndObject();
 
   FILE* fp = opencc_plus::OpenFileUtf8(path, "wb");

@@ -4287,8 +4287,8 @@ void ShowHelpDialog() {
                                reinterpret_cast<HMENU>(ID_HELP_GITHUB), g_app->hInst, nullptr);
   SendMessageW(hLink, WM_SETFONT, reinterpret_cast<WPARAM>(g_app->fontUi), TRUE);
 
-  HWND hAuth = CreateWindowExW(0, L"STATIC", s.helpAuthor, WS_CHILD | WS_VISIBLE,
-                               S(20), S(390), S(550), S(24), dlg, nullptr, g_app->hInst, nullptr);
+  HWND hAuth = CreateWindowExW(0, L"STATIC", s.helpAuthor, WS_CHILD | WS_VISIBLE | SS_LEFT,
+                               S(20), S(390), S(440), S(44), dlg, nullptr, g_app->hInst, nullptr);
   SendMessageW(hAuth, WM_SETFONT, reinterpret_cast<WPARAM>(g_app->fontUi), TRUE);
 
   HWND hBtn = CreateWindowExW(0, L"BUTTON", s.helpClose, WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON,
