@@ -269,7 +269,7 @@ const UiStrings kStrZhTw = {
     L"分工說明：\r\n"
     L"• 方案計畫：由 Muse 草擬。\r\n"
     L"• 邏輯程式碼、圖示、編譯與說明文件：100% Antigravity 自主生成。",
-    L"詳細說明：", L"作者：skyuns｜授權：Apache-2.0 License（內含 miniz，MIT License）｜未包含詞庫，須配合 BYVoid/OpenCC 詞庫", L"關閉"};
+    L"詳細說明：", L"作者：skyuns｜授權：Apache-2.0 License（內含 miniz，MIT License）\r\n詞庫：未包含詞庫，須配合 BYVoid/OpenCC 詞庫", L"關閉"};
 
 const UiStrings kStrZhCn = {
     L"文件转换", L"文字转换", L"设置", L"语言",
@@ -317,7 +317,7 @@ const UiStrings kStrZhCn = {
     L"分工说明：\r\n"
     L"• 方案计划：由 Muse 草拟。\r\n"
     L"• 逻辑代码、图标、编译与说明文档：100% Antigravity 自主生成。",
-    L"详细说明：", L"作者：skyuns｜许可：Apache-2.0 License（内含 miniz，MIT\u00A0License）｜未包含词库，须配合 BYVoid/OpenCC 词库", L"关闭"};
+    L"详细说明：", L"作者：skyuns｜许可：Apache-2.0 License（内含 miniz，MIT License）\r\n词库：未包含词库，须配合 BYVoid/OpenCC 词库", L"关闭"};
 
 const UiStrings kStrEn = {
     L"File Convert", L"Text Convert", L"Settings", L"Lang",
@@ -4288,7 +4288,7 @@ void ShowHelpDialog() {
   SendMessageW(hLink, WM_SETFONT, reinterpret_cast<WPARAM>(g_app->fontUi), TRUE);
 
   HWND hAuth = CreateWindowExW(0, L"STATIC", s.helpAuthor, WS_CHILD | WS_VISIBLE | SS_LEFT,
-                               S(20), S(418), S(440), S(44), dlg, nullptr, g_app->hInst, nullptr);
+                               S(20), S(418), S(550), S(48), dlg, nullptr, g_app->hInst, nullptr);
   SendMessageW(hAuth, WM_SETFONT, reinterpret_cast<WPARAM>(g_app->fontUi), TRUE);
 
   HWND hBtn = CreateWindowExW(0, L"BUTTON", s.helpClose, WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON,
