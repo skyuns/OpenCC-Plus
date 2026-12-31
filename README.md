@@ -205,7 +205,7 @@
 ## 授權與分工
 
 - **作者**：skyuns
-- **授權**：[Apache-2.0 License](LICENSE)（內含 [miniz](src/third_party/miniz_LICENSE)，MIT License）｜未包含詞庫，須配合 BYVoid/OpenCC 詞庫
+- **授權**：[Apache-2.0 License](LICENSE)（第三方授權：[miniz](src/third_party/miniz_LICENSE)／[cppjieba](src/third_party/cppjieba_LICENSE)／[rapidjson](src/third_party/rapidjson_LICENSE)／[marisa](src/third_party/marisa_LICENSE)）｜未包含詞庫，須配合 BYVoid/OpenCC 詞庫
 - **分工說明**：
   - 方案計畫：由 **Muse** 草擬。
   - 邏輯程式碼、圖示、編譯與說明文件：**100% Antigravity 自主生成**。
