@@ -4,6 +4,11 @@
 
 ---
 
+## v0.0.6.0
+- 新增 `--resource-zip` 完整支援（透過 `miniz 3.1.2`，MIT License），不限 ZIP 目錄層級並同時支援 `STORED` 與 `DEFLATE` 壓縮（官方僅支援根目錄平放 + `STORED`）。
+- 完善 `-h`／`--help` 輸出（作者與授權說明、專案網址、內建模式清單、簡短 `Usage` 檔名與返回提示），並對齊官方 `--measured_result` 欄位格式。
+- GUI 新增記住上次轉換模式（`LastConfig`）與 `opencc-plus.ini` 無寫入權限時自動改存 `%APPDATA%\OpenCC-Plus\`；更新「關於」兩行授權與詞庫說明、修正 `swprintf` `%S` 相容性並附上 CLI 截圖。
+
 ## v0.0.5.5
 - CLI 強化嚴格整數驗證：`--threads` 限定 `0..256`、`--chunk-kb` 限定 `64..2048`（防 `-1` OOM）、`--noflush` 僅接受 `0|1`；未知／非法參數統一回傳 `exit 1`，`-h`／`--help` 改印至 `stdout`，並補齊 `--measured_result` 官方欄位。
 - 新增「啟動時開啟頁面」設定（`上次`〔預設〕／`檔案轉換`／`文字轉換`），並將英文版右側輸出標題精簡為 `Output`。

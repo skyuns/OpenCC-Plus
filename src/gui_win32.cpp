@@ -492,6 +492,7 @@ struct GuiSettings {
   std::string fileExts = ".txt,.text,.log,.md,.srt";
   std::string outFont;  // empty = default UI font
   int outFontSizeDelta = 0;  // 0, 2, 4, 6
+  std::string lastConfig;
   std::vector<std::string> mruModes;
 };
 
@@ -754,7 +755,45 @@ std::string NormalizeExtCsv(const std::string& csv) {
 }
 
 std::string GetIniPath() {
-  return g_app->exeDir + "\\opencc-plus.ini";
+  static std::string s_cachedIniPath;
+  if (!s_cachedIniPath.empty()) return s_cachedIniPath;
+
+  std::string primary = g_app->exeDir + "\\opencc-plus.ini";
+  std::wstring primaryW = Utf8ToWide(primary);
+  DWORD attrs = GetFileAttributesW(primaryW.c_str());
+  bool writable = false;
+  if (attrs != INVALID_FILE_ATTRIBUTES) {
+    HANDLE h = CreateFileW(primaryW.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                           nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h != INVALID_HANDLE_VALUE) {
+      CloseHandle(h);
+      writable = true;
+    }
+  } else {
+    std::wstring probeW = Utf8ToWide(g_app->exeDir + "\\.opencc_plus_write_test.tmp");
+    HANDLE h = CreateFileW(probeW.c_str(), GENERIC_WRITE, 0, nullptr,
+                           CREATE_NEW, FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
+    if (h != INVALID_HANDLE_VALUE) {
+      CloseHandle(h);
+      writable = true;
+    }
+  }
+
+  if (writable) {
+    s_cachedIniPath = primary;
+    return s_cachedIniPath;
+  }
+
+  wchar_t appData[MAX_PATH] = {};
+  if (GetEnvironmentVariableW(L"APPDATA", appData, MAX_PATH) > 0) {
+    std::wstring dir = std::wstring(appData) + L"\\OpenCC-Plus";
+    CreateDirectoryW(dir.c_str(), nullptr);
+    s_cachedIniPath = WideToUtf8(dir + L"\\opencc-plus.ini");
+    return s_cachedIniPath;
+  }
+
+  s_cachedIniPath = primary;
+  return s_cachedIniPath;
 }
 
 UiLang DetectSystemUiLang() {
@@ -820,6 +859,10 @@ void LoadGuiSettings(GuiSettings& st) {
   st.lastTab = std::clamp<int>(
       static_cast<int>(GetPrivateProfileIntW(L"UI", L"LastTab", 0, ini.c_str())), 0, 1);
 
+  wchar_t lastCfgBuf[256] = {};
+  GetPrivateProfileStringW(L"UI", L"LastConfig", L"", lastCfgBuf, 256, ini.c_str());
+  st.lastConfig = TrimAscii(WideToUtf8(lastCfgBuf));
+
   wchar_t mruBuf[512] = {};
   GetPrivateProfileStringW(L"UI", L"MruModes", L"", mruBuf, 512, ini.c_str());
   st.mruModes.clear();
@@ -863,6 +906,7 @@ void SaveGuiSettings(const GuiSettings& st) {
   putInt(L"UI", L"OutFontSizeDelta", st.outFontSizeDelta);
   putInt(L"UI", L"StartupTab", std::clamp(st.startupTab, 0, 2));
   putInt(L"UI", L"LastTab", std::clamp(st.lastTab, 0, 1));
+  WritePrivateProfileStringW(L"UI", L"LastConfig", Utf8ToWide(st.lastConfig).c_str(), ini.c_str());
 
   std::string mruCsv;
   for (size_t i = 0; i < st.mruModes.size() && i < kMruCount; ++i) {
@@ -1118,6 +1162,7 @@ void UpdateMruButtons() {
 
 void RecordMruMode(const std::string& cfgId) {
   if (cfgId.empty()) return;
+  g_app->settings.lastConfig = cfgId;
   auto& mru = g_app->settings.mruModes;
   if (!mru.empty() && mru[0] == cfgId) {
     UpdateMruButtons();
@@ -2718,28 +2763,29 @@ void RunTextConvert(bool force) {
   wchar_t status[192];
   std::wstring szStr = FormatBytesWithCommasW(inUtf8.size()) + L" bytes ("
                        + FormatBytesCompactW(inUtf8.size()) + L")";
+  std::wstring cfgIdW = Utf8ToWide(cfgId);
   if (showCand && inUtf8.size() > kSegViewMaxBytes) {
     if (g_app->settings.uiLang == UiLang::En) {
-      swprintf(status, 192, L"Mode: %S | %s | %.2f s (Total %.2f s, Candidates >200 KB skipped)", cfgId.c_str(), szStr.c_str(), convSec, totalSec);
+      swprintf(status, 192, L"Mode: %s | %s | %.2f s (Total %.2f s, Candidates >200 KB skipped)", cfgIdW.c_str(), szStr.c_str(), convSec, totalSec);
     } else if (g_app->settings.uiLang == UiLang::ZhCn) {
-      swprintf(status, 192, L"模式：%S ｜ %s ｜ 转换 %.2f 秒（含界面 %.2f 秒，超过 200 KB 略过候选字）", cfgId.c_str(), szStr.c_str(), convSec, totalSec);
+      swprintf(status, 192, L"模式：%s ｜ %s ｜ 转换 %.2f 秒（含界面 %.2f 秒，超过 200 KB 略过候选字）", cfgIdW.c_str(), szStr.c_str(), convSec, totalSec);
     } else {
-      swprintf(status, 192, L"模式：%S ｜ %s ｜ 轉換 %.2f 秒（含介面 %.2f 秒，超過 200 KB 略過候選字）", cfgId.c_str(), szStr.c_str(), convSec, totalSec);
+      swprintf(status, 192, L"模式：%s ｜ %s ｜ 轉換 %.2f 秒（含介面 %.2f 秒，超過 200 KB 略過候選字）", cfgIdW.c_str(), szStr.c_str(), convSec, totalSec);
     }
   } else if (showCand) {
     if (g_app->settings.uiLang == UiLang::En) {
-      swprintf(status, 192, L"Mode: %S | %s | %.2f s (Total %.2f s) | %zu candidate(s)", cfgId.c_str(), szStr.c_str(), convSec, totalSec, g_app->outCandidates.size());
+      swprintf(status, 192, L"Mode: %s | %s | %.2f s (Total %.2f s) | %zu candidate(s)", cfgIdW.c_str(), szStr.c_str(), convSec, totalSec, g_app->outCandidates.size());
     } else if (g_app->settings.uiLang == UiLang::ZhCn) {
-      swprintf(status, 192, L"模式：%S ｜ %s ｜ 转换 %.2f 秒（含界面 %.2f 秒）｜ %zu 处候选字", cfgId.c_str(), szStr.c_str(), convSec, totalSec, g_app->outCandidates.size());
+      swprintf(status, 192, L"模式：%s ｜ %s ｜ 转换 %.2f 秒（含界面 %.2f 秒）｜ %zu 处候选字", cfgIdW.c_str(), szStr.c_str(), convSec, totalSec, g_app->outCandidates.size());
     } else {
-      swprintf(status, 192, L"模式：%S ｜ %s ｜ 轉換 %.2f 秒（含介面 %.2f 秒）｜ %zu 處候選字", cfgId.c_str(), szStr.c_str(), convSec, totalSec, g_app->outCandidates.size());
+      swprintf(status, 192, L"模式：%s ｜ %s ｜ 轉換 %.2f 秒（含介面 %.2f 秒）｜ %zu 處候選字", cfgIdW.c_str(), szStr.c_str(), convSec, totalSec, g_app->outCandidates.size());
     }
   } else if (g_app->settings.uiLang == UiLang::En) {
-    swprintf(status, 192, L"Mode: %S | %s | %.2f s (Total %.2f s)", cfgId.c_str(), szStr.c_str(), convSec, totalSec);
+    swprintf(status, 192, L"Mode: %s | %s | %.2f s (Total %.2f s)", cfgIdW.c_str(), szStr.c_str(), convSec, totalSec);
   } else if (g_app->settings.uiLang == UiLang::ZhCn) {
-    swprintf(status, 192, L"模式：%S ｜ %s ｜ 转换 %.2f 秒（含界面 %.2f 秒）", cfgId.c_str(), szStr.c_str(), convSec, totalSec);
+    swprintf(status, 192, L"模式：%s ｜ %s ｜ 转换 %.2f 秒（含界面 %.2f 秒）", cfgIdW.c_str(), szStr.c_str(), convSec, totalSec);
   } else {
-    swprintf(status, 192, L"模式：%S ｜ %s ｜ 轉換 %.2f 秒（含介面 %.2f 秒）", cfgId.c_str(), szStr.c_str(), convSec, totalSec);
+    swprintf(status, 192, L"模式：%s ｜ %s ｜ 轉換 %.2f 秒（含介面 %.2f 秒）", cfgIdW.c_str(), szStr.c_str(), convSec, totalSec);
   }
   SetWindowTextW(g_app->hLblTextStatus, status);
 }
@@ -3450,15 +3496,16 @@ void StartFileConversionJob() {
       }
       res.elapsedSec = totalFileSec;
       wchar_t buf[256];
+      std::wstring cfgIdW = Utf8ToWide(cfgId);
       if (lang == UiLang::En) {
         if (res.cancelled) swprintf(buf, 256, L"Cancelled (%zu ok, %zu failed).", res.succeeded, res.failed);
-        else swprintf(buf, 256, L"Done! %zu ok, %zu failed | %.2f s (_%S suffix added)", res.succeeded, res.failed, res.elapsedSec, cfgId.c_str());
+        else swprintf(buf, 256, L"Done! %zu ok, %zu failed | %.2f s (_%s suffix added)", res.succeeded, res.failed, res.elapsedSec, cfgIdW.c_str());
       } else if (lang == UiLang::ZhCn) {
         if (res.cancelled) swprintf(buf, 256, L"已取消（已完成 %zu 个，失败 %zu 个）。", res.succeeded, res.failed);
-        else swprintf(buf, 256, L"完成！成功 %zu 个，失败 %zu 个 ｜ 耗时 %.2f 秒（后缀 _%S）", res.succeeded, res.failed, res.elapsedSec, cfgId.c_str());
+        else swprintf(buf, 256, L"完成！成功 %zu 个，失败 %zu 个 ｜ 耗时 %.2f 秒（后缀 _%s）", res.succeeded, res.failed, res.elapsedSec, cfgIdW.c_str());
       } else {
         if (res.cancelled) swprintf(buf, 256, L"已取消（已完成 %zu 檔，失敗 %zu 檔）。", res.succeeded, res.failed);
-        else swprintf(buf, 256, L"完成！成功 %zu 檔，失敗 %zu 檔 ｜ 耗時 %.2f 秒（後綴 _%S）", res.succeeded, res.failed, res.elapsedSec, cfgId.c_str());
+        else swprintf(buf, 256, L"完成！成功 %zu 檔，失敗 %zu 檔 ｜ 耗時 %.2f 秒（後綴 _%s）", res.succeeded, res.failed, res.elapsedSec, cfgIdW.c_str());
       }
       res.summary = buf;
     } catch (const std::exception& e) {
@@ -4466,7 +4513,11 @@ void CreateMainControls(HWND hwnd) {
   ApplyUiLanguage();
 
   if (!g_app->configs.empty()) {
-    int defIdx = FindConfigIndex("tw2sp_jieba");
+    int defIdx = -1;
+    if (!g_app->settings.lastConfig.empty()) {
+      defIdx = FindConfigIndex(g_app->settings.lastConfig);
+    }
+    if (defIdx < 0) defIdx = FindConfigIndex("tw2sp_jieba");
     if (defIdx < 0) defIdx = FindConfigIndex("s2twp");
     if (defIdx < 0) defIdx = FindConfigIndex("s2t");
     if (defIdx < 0) defIdx = 0;

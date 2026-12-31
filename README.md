@@ -55,6 +55,7 @@
 1. 下載並解壓官方 [OpenCC](https://github.com/BYVoid/OpenCC/releases) Windows 攜帶版（建議 1.4.2 以上）。
 2. 將 `opencc-plus.exe` 放進官方 OpenCC 的 `bin/` 資料夾內。
 3. **雙擊啟動**：進入圖形介面（`檔案轉換` / `文字轉換`）。
+   - **設定檔儲存位置**：預設寫入執行檔同目錄的 `opencc-plus.ini`（方便綠色攜帶）；若所在目錄無寫入權限（例如置於 `C:\Program Files\`），會自動改存至 `%APPDATA%\OpenCC-Plus\opencc-plus.ini`，避免設定因權限不足而靜默遺失。
 4. **命令列啟動**：例如：
    ```bat
    opencc-plus.exe -c tw2sp_jieba.json -i input.txt -o output.txt

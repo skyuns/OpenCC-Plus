@@ -46,7 +46,7 @@ void PrintUsage(const char* prog, std::ostream& os = std::cout) {
     progName = progName.substr(slashPos + 1);
   }
   os
-      << "OpenCC Plus v" << kAppVersion << "\n"
+      << "\nOpenCC Plus v" << kAppVersion << "\n"
       << "Author: skyuns | License: Apache-2.0 (includes miniz, MIT License)\n"
       << "Project: https://github.com/skyuns/OpenCC-Plus\n"
       << "Usage: " << progName << " [options]\n"
