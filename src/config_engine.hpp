@@ -17,6 +17,8 @@ struct WorkerScratch {
   std::string stageBufB;
 };
 
+class ResourceZip;
+
 enum class SegOverride { Default, ForceJieba, ForceMmseg };
 enum class NormOverride { Default, ForceOn, ForceOff };
 
@@ -24,6 +26,7 @@ struct ConfigOptions {
   bool includeTofuRiskDictionaries = false;
   SegOverride segOverride = SegOverride::Default;
   NormOverride normOverride = NormOverride::Default;
+  const ResourceZip* resourceZip = nullptr;
 };
 
 struct InspectResult {

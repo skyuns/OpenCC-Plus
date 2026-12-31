@@ -77,15 +77,15 @@
 | `--ambiguities` | 官方相容 | 輸出多義候選 JSONL（`def`／`lit`／`amb`／`end`） |
 | `--measured_result <file>` | 官方相容 | 將計時結果寫入指定 JSON 檔 |
 | `--noflush <0\|1>` | 官方相容 | 控制串流輸出是否即時 flush |
-| `--resource-zip <file>` | 官方相容（隱藏） | 檢查並回報 zip 資源檔狀態（對齊官方錯誤訊息與 exit code；目前尚未實作直接讀取 zip 詞庫） |
+| `--resource-zip <file>` | 官方相容（隱藏） | 直接從 ZIP 資源包讀取設定檔與詞典（透過 `miniz`，支援 `STORED` 與 `DEFLATE` 壓縮） |
 | `--`, `--ignore_rest` | 官方相容 | 停止解析後續參數並忽略 |
 | `--version` | 官方相容 | 顯示版本資訊並離開 |
 | `-h`, `--help` | 官方相容 | 顯示參數說明並離開 |
 | `--from-encoding`, `--encoding <enc>` | **Plus 額外** | 指定輸入編碼（預設自動偵測） |
 | `--to-encoding <enc>` | **Plus 額外** | 指定輸出編碼（預設同輸入編碼） |
 | `--measure` | **Plus 額外** | 於 `stderr` 輸出載入／轉換／總耗時 |
-| `-t`, `--threads <n>` (或 `-j <n>`) | **Plus 額外** | 指定執行緒數（`0`=自動 或 `1..256`，預設：全部核心 − 2） |
-| `--chunk-kb <kb>` | **Plus 額外** | 指定平行切塊大小（KB，`64..2048`，預設 `512`） |
+| `-t`, `--threads <n>` (或 `-j <n>`) | **Plus 額外** | 指定執行緒數（`0`=自動 或 `1..256`，預設：全部核心 − 2；異常或超界值直接報錯 `exit 1`） |
+| `--chunk-kb <kb>` | **Plus 額外** | 指定平行切塊大小（KB，`64..2048`，預設 `512`；異常或超界值直接報錯 `exit 1`，不套預設 `512`） |
 
 > **小篆（`seal`）顯示提醒**：`t2seal` / `s2seal` 使用 Unicode 18.0 小篆區塊（`U+3D000–U+3FC3F`），需另行安裝支援該區塊的字型（例如開源的 [Sealie](https://github.com/iebb/sealie)）。一般將小篆畫在普通漢字碼位的字型無法正確顯示轉換結果。
 
@@ -190,7 +190,7 @@
 ## 授權與分工
 
 - **作者**：skyuns
-- **授權**：[Apache-2.0 License](LICENSE)
+- **授權**：[Apache-2.0 License](LICENSE)（內含 [miniz](src/third_party/miniz_LICENSE)，MIT License）｜未包含詞庫，須配合 BYVoid/OpenCC 詞庫
 - **分工說明**：
   - 方案計畫：由 **Muse** 草擬。
   - 邏輯程式碼、圖示、編譯與說明文件：**100% Antigravity 自主生成**。

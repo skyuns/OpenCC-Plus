@@ -64,26 +64,25 @@ std::vector<uint32_t> DecodeAllCodePoints(const std::string& s) {
 
 }  // namespace
 
-std::vector<RawDictEntry> LoadOcd2File(const std::string& path) {
-  std::vector<char> buf = ReadEntireFile(path);
+std::vector<RawDictEntry> LoadOcd2Buffer(const char* data, size_t size, const std::string& label) {
   const size_t headerLen = std::strlen(kOcd2Header);
-  if (buf.size() < headerLen || std::memcmp(buf.data(), kOcd2Header, headerLen) != 0) {
-    throw std::runtime_error("Invalid OpenCC .ocd2 header: " + path);
+  if (size < headerLen || std::memcmp(data, kOcd2Header, headerLen) != 0) {
+    throw std::runtime_error("Invalid OpenCC .ocd2 header: " + label);
   }
 
-  const char* body = buf.data() + headerLen;
-  const size_t bodySize = buf.size() - headerLen;
+  const char* body = data + headerLen;
+  const size_t bodySize = size - headerLen;
 
   marisa::Trie trie;
   try {
     trie.map(body, bodySize);
   } catch (const std::exception& e) {
-    throw std::runtime_error(std::string("Invalid Marisa trie in ") + path + ": " + e.what());
+    throw std::runtime_error(std::string("Invalid Marisa trie in ") + label + ": " + e.what());
   }
 
   const size_t trieSize = trie.io_size();
   if (trieSize > bodySize) {
-    throw std::runtime_error("Invalid OpenCC .ocd2 (trie exceeds file size): " + path);
+    throw std::runtime_error("Invalid OpenCC .ocd2 (trie exceeds file size): " + label);
   }
 
   const char* vdata = body + trieSize;
@@ -93,7 +92,7 @@ std::vector<RawDictEntry> LoadOcd2File(const std::string& path) {
   uint32_t numItems = ReadInt<uint32_t>(vdata, vsize, off);
   uint32_t valueTotalLength = ReadInt<uint32_t>(vdata, vsize, off);
   if (valueTotalLength > vsize - off) {
-    throw std::runtime_error("Invalid OpenCC .ocd2 (value buffer overflow): " + path);
+    throw std::runtime_error("Invalid OpenCC .ocd2 (value buffer overflow): " + label);
   }
 
   const char* valBase = vdata + off;
@@ -102,7 +101,7 @@ std::vector<RawDictEntry> LoadOcd2File(const std::string& path) {
   off += valueTotalLength;
 
   if (numItems != trie.num_keys()) {
-    throw std::runtime_error("Invalid OpenCC .ocd2 (key/value count mismatch): " + path);
+    throw std::runtime_error("Invalid OpenCC .ocd2 (key/value count mismatch): " + label);
   }
 
   std::vector<RawDictEntry> entries(numItems);
@@ -113,7 +112,7 @@ std::vector<RawDictEntry> LoadOcd2File(const std::string& path) {
     for (uint16_t j = 0; j < numValues; ++j) {
       uint16_t nb = ReadInt<uint16_t>(vdata, vsize, off);
       if (nb == 0 || pVal + nb > valEnd || pVal[nb - 1] != '\0') {
-        throw std::runtime_error("Invalid OpenCC .ocd2 (bad value span): " + path);
+        throw std::runtime_error("Invalid OpenCC .ocd2 (bad value span): " + label);
       }
       vals.emplace_back(pVal, nb - 1);
       pVal += nb;
@@ -125,7 +124,7 @@ std::vector<RawDictEntry> LoadOcd2File(const std::string& path) {
   while (trie.predictive_search(agent)) {
     size_t id = agent.key().id();
     if (id >= numItems) {
-      throw std::runtime_error("Invalid OpenCC .ocd2 (key id out of range): " + path);
+      throw std::runtime_error("Invalid OpenCC .ocd2 (key id out of range): " + label);
     }
     entries[id].key.assign(agent.key().ptr(), agent.key().length());
   }
@@ -133,17 +132,21 @@ std::vector<RawDictEntry> LoadOcd2File(const std::string& path) {
   return entries;
 }
 
-std::vector<RawDictEntry> LoadTextDictFile(const std::string& path) {
+std::vector<RawDictEntry> LoadOcd2File(const std::string& path) {
   std::vector<char> buf = ReadEntireFile(path);
+  return LoadOcd2Buffer(buf.data(), buf.size(), path);
+}
+
+std::vector<RawDictEntry> LoadTextDictBuffer(const char* data, size_t size) {
   std::vector<RawDictEntry> entries;
   size_t pos = 0;
-  while (pos < buf.size()) {
+  while (pos < size) {
     size_t nl = pos;
-    while (nl < buf.size() && buf[nl] != '\n') ++nl;
+    while (nl < size && data[nl] != '\n') ++nl;
     size_t lineEnd = nl;
-    if (lineEnd > pos && buf[lineEnd - 1] == '\r') --lineEnd;
-    if (lineEnd > pos && buf[pos] != '#') {
-      std::string_view line(buf.data() + pos, lineEnd - pos);
+    if (lineEnd > pos && data[lineEnd - 1] == '\r') --lineEnd;
+    if (lineEnd > pos && data[pos] != '#') {
+      std::string_view line(data + pos, lineEnd - pos);
       size_t tab = line.find('\t');
       if (tab != std::string_view::npos && tab > 0) {
         RawDictEntry e;
@@ -165,6 +168,11 @@ std::vector<RawDictEntry> LoadTextDictFile(const std::string& path) {
     pos = nl + 1;
   }
   return entries;
+}
+
+std::vector<RawDictEntry> LoadTextDictFile(const std::string& path) {
+  std::vector<char> buf = ReadEntireFile(path);
+  return LoadTextDictBuffer(buf.data(), buf.size());
 }
 
 std::shared_ptr<FastDict> FastDict::FromEntries(const std::vector<RawDictEntry>& entries) {

@@ -12,6 +12,7 @@
 #include "rapidjson/prettywriter.h"
 #include "rapidjson/stringbuffer.h"
 #include "rapidjson/writer.h"
+#include "resource_zip.hpp"
 #include "stream_engine.hpp"
 
 #ifdef _WIN32
@@ -20,7 +21,7 @@
 
 namespace {
 
-constexpr const char* kAppVersion = "0.0.5.5";
+constexpr const char* kAppVersion = "0.0.6.0";
 
 enum class OutputMode { Convert, Segmentation, Inspect, Ambiguities };
 
@@ -41,25 +42,34 @@ bool ParseStrictUInt(const std::string& s, size_t minVal, size_t maxVal, size_t&
 void PrintUsage(const char* prog, std::ostream& os = std::cout) {
   os
       << "OpenCC Plus v" << kAppVersion << "\n"
+      << "Author: skyuns\n"
+      << "License: Apache-2.0 (includes miniz, MIT License)\n"
       << "Usage: " << prog << " [options]\n"
       << "  -c, --config <file>                  Configuration file (e.g. tw2sp_jieba.json)\n"
       << "  -i, --input <file>                   Input file (default: stdin)\n"
       << "  -o, --output <file>                  Output file (default: stdout)\n"
       << "  --path <dir>                         Additional search path for configs/dicts\n"
       << "  --in-place                           Allow -i and -o to refer to the same file\n"
-      << "  --from-encoding <enc>                [Plus] utf8|auto|utf16le|utf16be|big5|gbk|gb18030|shift_jis|euc-jp|iso-2022-jp\n"
-      << "  --to-encoding <enc>                  [Plus] same|utf8|utf16le|utf16be|big5|gbk|gb18030|shift_jis|euc-jp|iso-2022-jp\n"
-      << "  -t, --threads <N> (or -j <N>)        [Plus] Worker threads, 0=auto or 1..256 (default: auto)\n"
-      << "  --chunk-kb <KB>                      [Plus] Target chunk size in KB, 64..2048 (default: 512)\n"
       << "  --include-tofu-risk-dictionaries     Include dictionaries with may_output_tofu\n"
       << "  --segmentation                       Output segmentation result as JSON per line\n"
       << "  --inspect                            Output full per-stage inspection JSON per line\n"
       << "  --ambiguities                        Output ambiguity JSONL stream (def/lit/amb/end)\n"
       << "  --measured_result <file>             Write timing measurement JSON to <file>\n"
       << "  --noflush <0|1>                      Accepted for official CLI compatibility\n"
+      << "  --resource-zip <file>                Load configs and dicts from ZIP (STORED/DEFLATE)\n"
+      << "  --, --ignore_rest                    Stop parsing remaining arguments\n"
+      << "  --from-encoding, --encoding <enc>    [Plus] utf8|auto|utf16le|utf16be|big5|gbk|gb18030|shift_jis|euc-jp|iso-2022-jp\n"
+      << "  --to-encoding <enc>                  [Plus] same|utf8|utf16le|utf16be|big5|gbk|gb18030|shift_jis|euc-jp|iso-2022-jp\n"
+      << "  -t, --threads <N> (or -j <N>)        [Plus] Worker threads, 0=auto or 1..256 (default: auto)\n"
+      << "  --chunk-kb <KB>                      [Plus] Target chunk size in KB, 64..2048 (default: 512)\n"
       << "  --measure                            [Plus] Print load/convert timing to stderr\n"
       << "  --version                            Display version information and exit\n"
-      << "  -h, --help                           Show this help message\n";
+      << "  -h, --help                           Show this help message\n"
+      << "\n"
+      << "Common built-in config names (requires OpenCC dictionaries):\n"
+      << "  s2t, t2s, s2tw, tw2s, s2hk, hk2s, s2twp, tw2sp, t2tw, tw2t, t2hk, hk2t, t2jp, jp2t,\n"
+      << "  s2t_jieba, s2tw_jieba, s2twp_jieba, tw2s_jieba, tw2sp_jieba, s2hk_jieba, hk2s_jieba\n"
+      << "  (plus any *_jieba virtual variant or custom .json config)\n";
 }
 
 bool ReadLineBinary(FILE* fp, std::string& line) {
@@ -176,9 +186,11 @@ void WriteMeasuredResultJson(const std::string& path,
   w.Key("config");
   w.String(configArg.data(), static_cast<rapidjson::SizeType>(configArg.size()));
   w.Key("input");
-  w.String(inputPath.data(), static_cast<rapidjson::SizeType>(inputPath.size()));
+  if (inputPath.empty()) w.Null();
+  else w.String(inputPath.data(), static_cast<rapidjson::SizeType>(inputPath.size()));
   w.Key("output");
-  w.String(outputPath.data(), static_cast<rapidjson::SizeType>(outputPath.size()));
+  if (outputPath.empty()) w.Null();
+  else w.String(outputPath.data(), static_cast<rapidjson::SizeType>(outputPath.size()));
   w.Key("mode");
   w.String(m);
   w.Key("output_mode");
@@ -308,6 +320,7 @@ int main(int argc, char* argv[]) {
   std::string inputPath;
   std::string outputPath;
   std::string measuredResultPath;
+  std::string resourceZipPath;
   std::vector<std::string> extraPaths;
   opencc_plus::ConfigOptions cfgOpts;
   opencc_plus::StreamOptions streamOpts;
@@ -378,15 +391,7 @@ int main(int argc, char* argv[]) {
         return 1;
       }
     } else if (arg == "--resource-zip" && i + 1 < args.size()) {
-      const std::string& zipPath = args[++i];
-      FILE* zf = opencc_plus::OpenFileUtf8(zipPath, "rb");
-      if (!zf) {
-        std::cerr << zipPath << " not found or not accessible.\n";
-        return 1;
-      }
-      std::fclose(zf);
-      std::cerr << "error: --resource-zip is not yet supported in OpenCC Plus.\n";
-      return 1;
+      resourceZipPath = args[++i];
     } else if (arg == "--" || arg == "--ignore_rest") {
       break;  // stop parsing remaining arguments (matches official TCLAP behavior)
     } else if (arg == "--measure") {
@@ -415,6 +420,12 @@ int main(int argc, char* argv[]) {
 
   try {
     auto t0 = std::chrono::steady_clock::now();
+
+    std::unique_ptr<opencc_plus::ResourceZip> resourceZip;
+    if (!resourceZipPath.empty()) {
+      resourceZip = opencc_plus::ResourceZip::OpenFromFile(resourceZipPath);
+      cfgOpts.resourceZip = resourceZip.get();
+    }
 
     std::vector<std::string> searchDirs = extraPaths;
     std::string exeDir = opencc_plus::GetExeDirUtf8();
