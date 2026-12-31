@@ -3271,6 +3271,32 @@ void ScanCurrentDirFiles() {
   std::string dir = g_app->currentDir.empty() ? g_app->exeDir : g_app->currentDir;
   if (dir.empty()) return;
   g_app->currentDir = dir;
+
+  std::set<std::string> savedSel;
+  std::string savedCaret;
+  int savedTop = static_cast<int>(SendMessageW(g_app->hListFiles, LB_GETTOPINDEX, 0, 0));
+  if (savedTop < 0) savedTop = 0;
+  int oldCount = static_cast<int>(g_app->filePaths.size());
+  if (oldCount > 0) {
+    int caretIdx = static_cast<int>(SendMessageW(g_app->hListFiles, LB_GETCARETINDEX, 0, 0));
+    if (caretIdx >= 0 && caretIdx < oldCount) {
+      savedCaret = ToLowerAscii(g_app->filePaths[caretIdx]);
+    }
+    int selCount = static_cast<int>(SendMessageW(g_app->hListFiles, LB_GETSELCOUNT, 0, 0));
+    if (selCount > 0) {
+      std::vector<int> selIndices(static_cast<size_t>(selCount));
+      int got = static_cast<int>(SendMessageW(g_app->hListFiles, LB_GETSELITEMS,
+                                              static_cast<WPARAM>(selCount),
+                                              reinterpret_cast<LPARAM>(selIndices.data())));
+      for (int i = 0; i < got; ++i) {
+        int idx = selIndices[i];
+        if (idx >= 0 && idx < oldCount) {
+          savedSel.insert(ToLowerAscii(g_app->filePaths[idx]));
+        }
+      }
+    }
+  }
+
   g_app->filePaths.clear();
   g_app->fileSizes.clear();
   g_app->fileMtimes.clear();
@@ -3306,11 +3332,34 @@ void ScanCurrentDirFiles() {
     return a.path < b.path;
   });
   for (const auto& e : found) AddFilePath(e.path, false, e.size, e.mtime, true);
+
+  bool restoredAny = false;
+  int restoredCaret = -1;
   if (!g_app->filePaths.empty() && g_app->droppedBatchFiles.empty()) {
-    SendMessageW(g_app->hListFiles, LB_SETSEL, TRUE, 0);
-    SendMessageW(g_app->hListFiles, LB_SETCARETINDEX, 0, FALSE);
+    for (int i = 0; i < static_cast<int>(g_app->filePaths.size()); ++i) {
+      std::string key = ToLowerAscii(g_app->filePaths[i]);
+      if (savedSel.count(key)) {
+        SendMessageW(g_app->hListFiles, LB_SETSEL, TRUE, i);
+        restoredAny = true;
+      }
+      if (!savedCaret.empty() && key == savedCaret) {
+        restoredCaret = i;
+      }
+    }
+    if (restoredAny) {
+      if (restoredCaret >= 0) {
+        SendMessageW(g_app->hListFiles, LB_SETCARETINDEX, restoredCaret, FALSE);
+      }
+      int maxTop = static_cast<int>(g_app->filePaths.size()) - 1;
+      SendMessageW(g_app->hListFiles, LB_SETTOPINDEX, std::min(savedTop, maxTop), 0);
+    } else {
+      SendMessageW(g_app->hListFiles, LB_SETSEL, TRUE, 0);
+      SendMessageW(g_app->hListFiles, LB_SETCARETINDEX, 0, FALSE);
+      SendMessageW(g_app->hListFiles, LB_SETTOPINDEX, 0, 0);
+    }
+  } else {
+    SendMessageW(g_app->hListFiles, LB_SETTOPINDEX, 0, 0);
   }
-  SendMessageW(g_app->hListFiles, LB_SETTOPINDEX, 0, 0);
   PreviewSelectedFile();
   UpdateFileSelectionStatus();
 }
