@@ -46,7 +46,7 @@
 namespace opencc_plus {
 namespace {
 
-constexpr const wchar_t* kAppVerW = L"0.0.5.4";
+constexpr const wchar_t* kAppVerW = L"0.0.5.5";
 constexpr const wchar_t* kGitHubUrl = L"https://github.com/skyuns/OpenCC-Plus";
 constexpr int IDI_APPICON = 101;
 constexpr size_t kLiveConvertMaxChars = 200 * 1024;
@@ -204,6 +204,10 @@ struct UiStrings {
   const wchar_t* setThemeA;
   const wchar_t* setThemeB;
   const wchar_t* setThemeC;
+  const wchar_t* setStartTabGroup;
+  const wchar_t* setStartTabLast;
+  const wchar_t* setStartTabFiles;
+  const wchar_t* setStartTabText;
   const wchar_t* setExtLbl;
   const wchar_t* setWriteLog;
   const wchar_t* setReset;
@@ -247,6 +251,8 @@ const UiStrings kStrZhTw = {
     L"256 KB（低記憶體）", L"512 KB（預設）", L"1024 KB（1 MB，大檔）",
     L"檔案轉換配色（淺白背景）",
     L"A：燕麥咖啡", L"B：鼠尾草森林", L"C：莫蘭迪藕紫（預設）",
+    L"啟動時開啟頁面",
+    L"上次（預設）", L"檔案轉換", L"文字轉換",
     L"可轉換副檔名（逗號分隔，免加點）：",
     L"寫入紀錄檔 (opencc-plus.log)",
     L"恢復預設", L"儲存", L"取消",
@@ -293,6 +299,8 @@ const UiStrings kStrZhCn = {
     L"256 KB（低内存）", L"512 KB（默认）", L"1024 KB（1 MB，大档）",
     L"文件转换配色（浅白背景）",
     L"A：燕麦咖啡", L"B：鼠尾草森林", L"C：莫兰迪藕紫（默认）",
+    L"启动时打开页面",
+    L"上次（默认）", L"文件转换", L"文字转换",
     L"可转换扩展名（逗号分隔，免加点）：",
     L"写入记录文件 (opencc-plus.log)",
     L"恢复默认", L"保存", L"取消",
@@ -323,7 +331,7 @@ const UiStrings kStrEn = {
     L"Same-folder text files auto-listed. Use Ctrl/Shift to multi-select or drag & drop (adds suffix, never overwrites).",
     L"※ share/opencc/ not found. Place opencc-plus.exe inside official OpenCC bin/ directory.",
     L"Select or drop files to convert first.", L"Loading dictionaries...", L"Cancelling...",
-    L"Input Text", L"Converted Output", L"Paste", L"Copy", L"Copied", L"Clear", L"⇄ Swap",
+    L"Input Text", L"Output", L"Paste", L"Copy", L"Copied", L"Clear", L"⇄ Swap",
     L"Live Convert", L"Convert Now", L"Show Diff", L"Segments (/)", L"Candidates",
     L"Paste or type text to convert.", L"Cleared.",
     L"Text exceeds 200 KB; live convert paused. Click Convert Now or use File Convert.", L"Load failed: ",
@@ -339,6 +347,8 @@ const UiStrings kStrEn = {
     L"256 KB (Low RAM)", L"512 KB (Default)", L"1024 KB (1 MB, Large)",
     L"File Convert Theme (Light background)",
     L"A: Oat Espresso", L"B: Sage Forest", L"C: Dusty Plum (Default)",
+    L"Startup tab",
+    L"Last used (Default)", L"File Convert", L"Text Convert",
     L"Allowed extensions (comma-separated, no dot):",
     L"Write conversion log (opencc-plus.log)",
     L"Reset Defaults", L"Save", L"Cancel",
@@ -453,6 +463,9 @@ enum CtrlId {
   ID_SET_THEME_A,
   ID_SET_THEME_B,
   ID_SET_THEME_C,
+  ID_SET_START_LAST,
+  ID_SET_START_FILES,
+  ID_SET_START_TEXT,
   ID_SET_EXTS,
   ID_SET_WRITE_LOG,
   ID_SET_RESET,
@@ -472,6 +485,8 @@ struct GuiSettings {
   ThreadMode threadMode = ThreadMode::AutoMinus2;
   int chunkKb = 512;
   int fileTheme = 2;  // 0=A Oat Espresso, 1=B Sage Forest, 2=C Dusty Plum (default)
+  int startupTab = 0;  // 0=last used (default), 1=file convert, 2=text convert
+  int lastTab = 0;     // 0=file convert, 1=text convert
   bool writeLog = false;
   UiLang uiLang = UiLang::ZhTw;
   std::string fileExts = ".txt,.text,.log,.md,.srt";
@@ -800,6 +815,10 @@ void LoadGuiSettings(GuiSettings& st) {
   int szDelta = static_cast<int>(GetPrivateProfileIntW(L"UI", L"OutFontSizeDelta", 0, ini.c_str()));
   if (szDelta != 0 && szDelta != 2 && szDelta != 4 && szDelta != 6) szDelta = 0;
   st.outFontSizeDelta = szDelta;
+  st.startupTab = std::clamp<int>(
+      static_cast<int>(GetPrivateProfileIntW(L"UI", L"StartupTab", 0, ini.c_str())), 0, 2);
+  st.lastTab = std::clamp<int>(
+      static_cast<int>(GetPrivateProfileIntW(L"UI", L"LastTab", 0, ini.c_str())), 0, 1);
 
   wchar_t mruBuf[512] = {};
   GetPrivateProfileStringW(L"UI", L"MruModes", L"", mruBuf, 512, ini.c_str());
@@ -842,6 +861,8 @@ void SaveGuiSettings(const GuiSettings& st) {
   WritePrivateProfileStringW(L"UI", L"FileExts", Utf8ToWide(st.fileExts).c_str(), ini.c_str());
   WritePrivateProfileStringW(L"UI", L"OutFont", Utf8ToWide(st.outFont).c_str(), ini.c_str());
   putInt(L"UI", L"OutFontSizeDelta", st.outFontSizeDelta);
+  putInt(L"UI", L"StartupTab", std::clamp(st.startupTab, 0, 2));
+  putInt(L"UI", L"LastTab", std::clamp(st.lastTab, 0, 1));
 
   std::string mruCsv;
   for (size_t i = 0; i < st.mruModes.size() && i < kMruCount; ++i) {
@@ -1728,12 +1749,22 @@ LRESULT CALLBACK SealViewProc(HWND hWnd, UINT msg, WPARAM wp, LPARAM lp) {
         size_t vis = EstimateVisibleSealUnits();
         size_t maxTop = g_app->outBuf.MaxTopUnit(vis);
         size_t cur = g_app->outBuf.topUnit;
+        size_t pageStep = vis;
+        if (!g_app->outBuf.units.empty()) {
+          size_t idx = std::min(cur, g_app->outBuf.units.size() - 1);
+          size_t uStart = g_app->outBuf.units[idx];
+          size_t uEnd = (idx + 1 < g_app->outBuf.units.size()) ? g_app->outBuf.units[idx + 1] : g_app->outBuf.fullText.size();
+          size_t uLen = (uEnd > uStart) ? (uEnd - uStart) : 0;
+          if (uLen > 256) pageStep = 1;
+          else if (uLen > 120) pageStep = std::max<size_t>(1, vis / 4);
+          else if (uLen > 60) pageStep = std::max<size_t>(2, vis / 2);
+        }
         size_t next = cur;
         switch (LOWORD(wp)) {
           case SB_LINEUP: next = (cur > 3) ? (cur - 3) : 0; break;
           case SB_LINEDOWN: next = std::min(maxTop, cur + 3); break;
-          case SB_PAGEUP: next = (cur > vis) ? (cur - vis) : 0; break;
-          case SB_PAGEDOWN: next = std::min(maxTop, cur + vis); break;
+          case SB_PAGEUP: next = (cur > pageStep) ? (cur - pageStep) : 0; break;
+          case SB_PAGEDOWN: next = std::min(maxTop, cur + pageStep); break;
           case SB_TOP: next = 0; break;
           case SB_BOTTOM: next = maxTop; break;
           case SB_THUMBTRACK:
@@ -2208,8 +2239,25 @@ size_t EstimateVisibleUnits(HWND hEdit) {
   if (!hEdit) return 20;
   RECT rc{};
   GetClientRect(hEdit, &rc);
-  int lineH = std::max(1, S(20));
-  return std::max<size_t>(10, static_cast<size_t>(std::max<LONG>(1, rc.bottom - rc.top) / lineH));
+  int pt = 11;
+  if (g_app && hEdit == g_app->hEditOutText) {
+    pt += g_app->settings.outFontSizeDelta;
+  }
+  int lineH = std::max(12, MulDiv(pt, g_app ? g_app->dpi : 96, 72) * 145 / 100);
+  return std::max<size_t>(4, static_cast<size_t>(std::max<LONG>(1, rc.bottom - rc.top) / lineH));
+}
+
+size_t EstimatePageUnits(const VirtualTextBuffer& buf, HWND hEdit) {
+  size_t vis = EstimateVisibleUnits(hEdit);
+  if (!buf.active || buf.units.empty()) return vis;
+  size_t idx = std::min(buf.topUnit, buf.units.size() - 1);
+  size_t uStart = buf.units[idx];
+  size_t uEnd = (idx + 1 < buf.units.size()) ? buf.units[idx + 1] : buf.fullText.size();
+  size_t uLen = (uEnd > uStart) ? (uEnd - uStart) : 0;
+  if (uLen > 256) return 1;
+  if (uLen > 120) return std::max<size_t>(1, vis / 4);
+  if (uLen > 60) return std::max<size_t>(2, vis / 2);
+  return vis;
 }
 
 void UpdateVirtualScrollBar(HWND hSb, const VirtualTextBuffer& buf, HWND hEdit) {
@@ -2244,8 +2292,11 @@ static void SetRichEditInnerVScroll(HWND hEdit, bool enable) {
                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
 }
 
+void LoadVirtualSlice(bool isInput, size_t newTopUnit, bool syncOtherForDiff);
+
 void SyncVirtualLayoutAndBars() {
   if (!g_app || !g_app->hwnd) return;
+  static bool prevSealActive = false;
   SetRichEditInnerVScroll(g_app->hEditInText, !g_app->inBuf.active);
   SetRichEditInnerVScroll(g_app->hEditOutText, !g_app->outBuf.active);
   bool onTextTab = (g_app->activeTab == 1);
@@ -2262,7 +2313,11 @@ void SyncVirtualLayoutAndBars() {
     if (g_app->hScrollOut) {
       ShowWindow(g_app->hScrollOut, (onTextTab && g_app->outBuf.active) ? SW_SHOW : SW_HIDE);
     }
+    if (prevSealActive && g_app->outBuf.active) {
+      LoadVirtualSlice(false, g_app->outBuf.topUnit, false);
+    }
   }
+  prevSealActive = g_app->sealViewActive;
   RECT rc{};
   GetClientRect(g_app->hwnd, &rc);
   LayoutControls(rc.right, rc.bottom);
@@ -2411,12 +2466,14 @@ bool HandleVirtualNavKey(HWND hWnd, bool isInput, WPARAM wp) {
     return true;
   }
   if (wp == VK_PRIOR) {
-    size_t nt = (buf.topUnit > vis) ? (buf.topUnit - vis) : 0;
+    size_t step = EstimatePageUnits(buf, hWnd);
+    size_t nt = (buf.topUnit > step) ? (buf.topUnit - step) : 0;
     LoadVirtualSlice(isInput, nt, true);
     return true;
   }
   if (wp == VK_NEXT) {
-    size_t nt = std::min(maxTop, buf.topUnit + vis);
+    size_t step = EstimatePageUnits(buf, hWnd);
+    size_t nt = std::min(maxTop, buf.topUnit + step);
     LoadVirtualSlice(isInput, nt, true);
     return true;
   }
@@ -3928,6 +3985,7 @@ LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         SendDlgItemMessageW(hwnd, ID_SET_KEEP_EOL, BM_SETCHECK, BST_CHECKED, 0);
         CheckRadioButton(hwnd, ID_SET_CHUNK_256, ID_SET_CHUNK_1024, ID_SET_CHUNK_512);
         CheckRadioButton(hwnd, ID_SET_THEME_A, ID_SET_THEME_C, ID_SET_THEME_C);
+        CheckRadioButton(hwnd, ID_SET_START_LAST, ID_SET_START_TEXT, ID_SET_START_LAST);
         SetDlgItemTextW(hwnd, ID_SET_EXTS, L"txt, text, log, md, srt");
         SendDlgItemMessageW(hwnd, ID_SET_WRITE_LOG, BM_SETCHECK, BST_UNCHECKED, 0);
         return 0;
@@ -3971,6 +4029,9 @@ LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (IsDlgButtonChecked(hwnd, ID_SET_THEME_A) == BST_CHECKED) st.fileTheme = 0;
         else if (IsDlgButtonChecked(hwnd, ID_SET_THEME_C) == BST_CHECKED) st.fileTheme = 2;
         else st.fileTheme = 1;
+        if (IsDlgButtonChecked(hwnd, ID_SET_START_FILES) == BST_CHECKED) st.startupTab = 1;
+        else if (IsDlgButtonChecked(hwnd, ID_SET_START_TEXT) == BST_CHECKED) st.startupTab = 2;
+        else st.startupTab = 0;
         st.fileExts = NormalizeExtCsv(extUtf8);
         st.writeLog = (SendDlgItemMessageW(hwnd, ID_SET_WRITE_LOG, BM_GETCHECK, 0, 0) == BST_CHECKED);
 
@@ -4023,7 +4084,7 @@ void ShowSettingsDialog() {
     registered = true;
   }
   const auto& s = SStr();
-  RECT wr{0, 0, S(620), S(552)};
+  RECT wr{0, 0, S(620), S(616)};
   DWORD dStyle = WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE;
   DWORD dEx = WS_EX_DLGMODALFRAME;
   AdjustWindowRectEx(&wr, dStyle, FALSE, dEx);
@@ -4088,21 +4149,29 @@ void ShowSettingsDialog() {
                  : (st.fileTheme == 1) ? ID_SET_THEME_B : ID_SET_THEME_C;
   CheckRadioButton(dlg, ID_SET_THEME_A, ID_SET_THEME_C, themeChk);
 
-  HWND hTofu = mk(L"BUTTON", s.setTofu, BS_AUTOCHECKBOX, 22, 346, 576, 26, ID_SET_TOFU);
+  mk(L"BUTTON", s.setStartTabGroup, BS_GROUPBOX, 22, 344, 576, 58, 0);
+  mk(L"BUTTON", s.setStartTabLast, BS_AUTORADIOBUTTON | WS_GROUP, 38, 368, 176, 24, ID_SET_START_LAST);
+  mk(L"BUTTON", s.setStartTabFiles, BS_AUTORADIOBUTTON, 222, 368, 160, 24, ID_SET_START_FILES);
+  mk(L"BUTTON", s.setStartTabText, BS_AUTORADIOBUTTON, 390, 368, 198, 24, ID_SET_START_TEXT);
+  int startChk = (st.startupTab == 1) ? ID_SET_START_FILES
+                 : (st.startupTab == 2) ? ID_SET_START_TEXT : ID_SET_START_LAST;
+  CheckRadioButton(dlg, ID_SET_START_LAST, ID_SET_START_TEXT, startChk);
+
+  HWND hTofu = mk(L"BUTTON", s.setTofu, BS_AUTOCHECKBOX, 22, 410, 576, 26, ID_SET_TOFU);
   SendMessageW(hTofu, BM_SETCHECK, st.includeTofu ? BST_CHECKED : BST_UNCHECKED, 0);
 
-  HWND hEol = mk(L"BUTTON", s.setKeepEol, BS_AUTOCHECKBOX, 22, 378, 576, 26, ID_SET_KEEP_EOL);
+  HWND hEol = mk(L"BUTTON", s.setKeepEol, BS_AUTOCHECKBOX, 22, 442, 576, 26, ID_SET_KEEP_EOL);
   SendMessageW(hEol, BM_SETCHECK, st.keepEol ? BST_CHECKED : BST_UNCHECKED, 0);
 
-  mk(L"STATIC", s.setExtLbl, 0, 22, 418, 346, 24, 0);
-  mk(L"EDIT", Utf8ToWide(st.fileExts).c_str(), WS_BORDER | ES_AUTOHSCROLL, 374, 414, 224, 28, ID_SET_EXTS);
+  mk(L"STATIC", s.setExtLbl, 0, 22, 482, 346, 24, 0);
+  mk(L"EDIT", Utf8ToWide(st.fileExts).c_str(), WS_BORDER | ES_AUTOHSCROLL, 374, 478, 224, 28, ID_SET_EXTS);
 
-  HWND hLog = mk(L"BUTTON", s.setWriteLog, BS_AUTOCHECKBOX, 22, 456, 500, 26, ID_SET_WRITE_LOG);
+  HWND hLog = mk(L"BUTTON", s.setWriteLog, BS_AUTOCHECKBOX, 22, 520, 500, 26, ID_SET_WRITE_LOG);
   SendMessageW(hLog, BM_SETCHECK, st.writeLog ? BST_CHECKED : BST_UNCHECKED, 0);
 
-  mk(L"BUTTON", s.setReset, 0, 22, 502, 146, 32, ID_SET_RESET);
-  mk(L"BUTTON", s.setSave, BS_DEFPUSHBUTTON, 406, 502, 92, 32, ID_SET_OK);
-  mk(L"BUTTON", s.setCancel, 0, 506, 502, 92, 32, ID_SET_CANCEL);
+  mk(L"BUTTON", s.setReset, 0, 22, 566, 146, 32, ID_SET_RESET);
+  mk(L"BUTTON", s.setSave, BS_DEFPUSHBUTTON, 406, 566, 92, 32, ID_SET_OK);
+  mk(L"BUTTON", s.setCancel, 0, 506, 566, 92, 32, ID_SET_CANCEL);
 }
 
 LRESULT CALLBACK HelpWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -4406,7 +4475,11 @@ void CreateMainControls(HWND hwnd) {
   }
   UpdateMruButtons();
   ScanCurrentDirFiles();
-  ShowTab(0);
+  int initialTab = 0;
+  if (g_app->settings.startupTab == 1) initialTab = 0;
+  else if (g_app->settings.startupTab == 2) initialTab = 1;
+  else initialTab = std::clamp(g_app->settings.lastTab, 0, 1);
+  ShowTab(initialTab);
 }
 
 LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -4569,8 +4642,16 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
           switch (LOWORD(wp)) {
             case SB_LINEUP: next = (cur > 1) ? (cur - 1) : 0; break;
             case SB_LINEDOWN: next = std::min(maxTop, cur + 1); break;
-            case SB_PAGEUP: next = (cur > vis) ? (cur - vis) : 0; break;
-            case SB_PAGEDOWN: next = std::min(maxTop, cur + vis); break;
+            case SB_PAGEUP: {
+              size_t step = EstimatePageUnits(buf, hEdit);
+              next = (cur > step) ? (cur - step) : 0;
+              break;
+            }
+            case SB_PAGEDOWN: {
+              size_t step = EstimatePageUnits(buf, hEdit);
+              next = std::min(maxTop, cur + step);
+              break;
+            }
             case SB_TOP: next = 0; break;
             case SB_BOTTOM: next = maxTop; break;
             case SB_THUMBTRACK:
@@ -4689,8 +4770,16 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       }
 
       switch (id) {
-        case ID_TAB_FILES: ShowTab(0); break;
-        case ID_TAB_TEXT: ShowTab(1); break;
+        case ID_TAB_FILES:
+          g_app->settings.lastTab = 0;
+          SaveGuiSettings(g_app->settings);
+          ShowTab(0);
+          break;
+        case ID_TAB_TEXT:
+          g_app->settings.lastTab = 1;
+          SaveGuiSettings(g_app->settings);
+          ShowTab(1);
+          break;
         case ID_CB_UI_LANG:
           if (code == CBN_SELCHANGE) {
             int sel = std::clamp<int>(static_cast<int>(SendMessageW(g_app->hCbUiLang, CB_GETCURSEL, 0, 0)), 0, 2);
@@ -4896,18 +4985,28 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             g_app->settings.outFontSizeDelta = delta;
             SaveGuiSettings(g_app->settings);
             ApplyOutputFont(g_app->hEditOutText, true);
+            if (g_app->outBuf.active && g_app->hScrollOut) {
+              UpdateVirtualScrollBar(g_app->hScrollOut, g_app->outBuf, g_app->hEditOutText);
+            }
             if (g_app->sealViewActive && g_app->hSealView) {
               RebuildSealLayout();
+              UpdateSealScrollBar();
               InvalidateRect(g_app->hSealView, nullptr, FALSE);
             }
           }
           break;
         case ID_BTN_SWAP_TEXT: {
+          HCURSOR oldCur = SetCursor(LoadCursorW(nullptr, IDC_WAIT));
+          SendMessageW(hwnd, WM_SETREDRAW, FALSE, 0);
           std::wstring outText = g_app->outBuf.active ? g_app->outBuf.fullText
                                                       : ReadRichEditWide(g_app->hEditOutText, false);
           LoadTextIntoInput(std::move(outText));
           SendMessageW(hwnd, WM_COMMAND, ID_BTN_SWAP_LANG, 0);
           RunTextConvert(true);
+          SendMessageW(hwnd, WM_SETREDRAW, TRUE, 0);
+          RedrawWindow(hwnd, nullptr, nullptr,
+                       RDW_ERASE | RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+          SetCursor(oldCur);
           break;
         }
         case ID_CHK_LIVE:
