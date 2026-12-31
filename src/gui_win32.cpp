@@ -918,22 +918,57 @@ void SaveGuiSettings(const GuiSettings& st) {
 
 void AppendLogIfEnabled(const std::string& line) {
   if (!g_app || !g_app->settings.writeLog) return;
+  constexpr size_t kMaxLogLines = 100;
   std::string iniPath = GetIniPath();
   size_t sep = iniPath.find_last_of("\\/");
   std::string dir = (sep != std::string::npos) ? iniPath.substr(0, sep) : g_app->exeDir;
   std::string path = dir + "\\opencc-plus.log";
-  bool needBom = !IsRegularFileUtf8(path);
-  FILE* fp = OpenFileUtf8(path, "ab");
-  if (!fp) return;
-  if (needBom) std::fwrite("\xEF\xBB\xBF", 1, 3, fp);
+
+  std::vector<std::string> lines;
+  if (FILE* rf = OpenFileUtf8(path, "rb")) {
+    std::string content;
+    char buf[4096];
+    size_t n = 0;
+    while ((n = std::fread(buf, 1, sizeof(buf), rf)) > 0) {
+      content.append(buf, n);
+    }
+    std::fclose(rf);
+    size_t start = 0;
+    if (content.size() >= 3 &&
+        static_cast<unsigned char>(content[0]) == 0xEF &&
+        static_cast<unsigned char>(content[1]) == 0xBB &&
+        static_cast<unsigned char>(content[2]) == 0xBF) {
+      start = 3;
+    }
+    while (start < content.size()) {
+      size_t nl = content.find('\n', start);
+      std::string row = (nl == std::string::npos)
+                            ? content.substr(start)
+                            : content.substr(start, nl - start);
+      if (!row.empty() && row.back() == '\r') row.pop_back();
+      if (!row.empty()) lines.push_back(std::move(row));
+      if (nl == std::string::npos) break;
+      start = nl + 1;
+    }
+  }
+
   SYSTEMTIME tm{};
   GetLocalTime(&tm);
   char ts[64];
   std::snprintf(ts, sizeof(ts), "[%04d-%02d-%02d %02d:%02d:%02d] ",
                 tm.wYear, tm.wMonth, tm.wDay, tm.wHour, tm.wMinute, tm.wSecond);
-  std::fwrite(ts, 1, std::strlen(ts), fp);
-  std::fwrite(line.data(), 1, line.size(), fp);
-  std::fwrite("\r\n", 1, 2, fp);
+  lines.push_back(std::string(ts) + line);
+  if (lines.size() > kMaxLogLines) {
+    lines.erase(lines.begin(), lines.begin() + static_cast<ptrdiff_t>(lines.size() - kMaxLogLines));
+  }
+
+  FILE* fp = OpenFileUtf8(path, "wb");
+  if (!fp) return;
+  std::fwrite("\xEF\xBB\xBF", 1, 3, fp);
+  for (const auto& row : lines) {
+    std::fwrite(row.data(), 1, row.size(), fp);
+    std::fwrite("\r\n", 1, 2, fp);
+  }
   std::fclose(fp);
 }
 
