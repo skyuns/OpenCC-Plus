@@ -2804,26 +2804,26 @@ void RunTextConvert(bool force) {
   std::wstring cfgIdW = Utf8ToWide(cfgId);
   if (showCand && inUtf8.size() > kSegViewMaxBytes) {
     if (g_app->settings.uiLang == UiLang::En) {
-      swprintf(status, 192, L"Mode: %s | %s | %.2f s (Total %.2f s, Candidates >200 KB skipped)", cfgIdW.c_str(), szStr.c_str(), convSec, totalSec);
+      swprintf(status, 192, L"Mode: %ls | %ls | %.2f s (Total %.2f s, Candidates >200 KB skipped)", cfgIdW.c_str(), szStr.c_str(), convSec, totalSec);
     } else if (g_app->settings.uiLang == UiLang::ZhCn) {
-      swprintf(status, 192, L"模式：%s ｜ %s ｜ 转换 %.2f 秒（含界面 %.2f 秒，超过 200 KB 略过候选字）", cfgIdW.c_str(), szStr.c_str(), convSec, totalSec);
+      swprintf(status, 192, L"模式：%ls ｜ %ls ｜ 转换 %.2f 秒（含界面 %.2f 秒，超过 200 KB 略过候选字）", cfgIdW.c_str(), szStr.c_str(), convSec, totalSec);
     } else {
-      swprintf(status, 192, L"模式：%s ｜ %s ｜ 轉換 %.2f 秒（含介面 %.2f 秒，超過 200 KB 略過候選字）", cfgIdW.c_str(), szStr.c_str(), convSec, totalSec);
+      swprintf(status, 192, L"模式：%ls ｜ %ls ｜ 轉換 %.2f 秒（含介面 %.2f 秒，超過 200 KB 略過候選字）", cfgIdW.c_str(), szStr.c_str(), convSec, totalSec);
     }
   } else if (showCand) {
     if (g_app->settings.uiLang == UiLang::En) {
-      swprintf(status, 192, L"Mode: %s | %s | %.2f s (Total %.2f s) | %zu candidate(s)", cfgIdW.c_str(), szStr.c_str(), convSec, totalSec, g_app->outCandidates.size());
+      swprintf(status, 192, L"Mode: %ls | %ls | %.2f s (Total %.2f s) | %zu candidate(s)", cfgIdW.c_str(), szStr.c_str(), convSec, totalSec, g_app->outCandidates.size());
     } else if (g_app->settings.uiLang == UiLang::ZhCn) {
-      swprintf(status, 192, L"模式：%s ｜ %s ｜ 转换 %.2f 秒（含界面 %.2f 秒）｜ %zu 处候选字", cfgIdW.c_str(), szStr.c_str(), convSec, totalSec, g_app->outCandidates.size());
+      swprintf(status, 192, L"模式：%ls ｜ %ls ｜ 转换 %.2f 秒（含界面 %.2f 秒）｜ %zu 处候选字", cfgIdW.c_str(), szStr.c_str(), convSec, totalSec, g_app->outCandidates.size());
     } else {
-      swprintf(status, 192, L"模式：%s ｜ %s ｜ 轉換 %.2f 秒（含介面 %.2f 秒）｜ %zu 處候選字", cfgIdW.c_str(), szStr.c_str(), convSec, totalSec, g_app->outCandidates.size());
+      swprintf(status, 192, L"模式：%ls ｜ %ls ｜ 轉換 %.2f 秒（含介面 %.2f 秒）｜ %zu 處候選字", cfgIdW.c_str(), szStr.c_str(), convSec, totalSec, g_app->outCandidates.size());
     }
   } else if (g_app->settings.uiLang == UiLang::En) {
-    swprintf(status, 192, L"Mode: %s | %s | %.2f s (Total %.2f s)", cfgIdW.c_str(), szStr.c_str(), convSec, totalSec);
+    swprintf(status, 192, L"Mode: %ls | %ls | %.2f s (Total %.2f s)", cfgIdW.c_str(), szStr.c_str(), convSec, totalSec);
   } else if (g_app->settings.uiLang == UiLang::ZhCn) {
-    swprintf(status, 192, L"模式：%s ｜ %s ｜ 转换 %.2f 秒（含界面 %.2f 秒）", cfgIdW.c_str(), szStr.c_str(), convSec, totalSec);
+    swprintf(status, 192, L"模式：%ls ｜ %ls ｜ 转换 %.2f 秒（含界面 %.2f 秒）", cfgIdW.c_str(), szStr.c_str(), convSec, totalSec);
   } else {
-    swprintf(status, 192, L"模式：%s ｜ %s ｜ 轉換 %.2f 秒（含介面 %.2f 秒）", cfgIdW.c_str(), szStr.c_str(), convSec, totalSec);
+    swprintf(status, 192, L"模式：%ls ｜ %ls ｜ 轉換 %.2f 秒（含介面 %.2f 秒）", cfgIdW.c_str(), szStr.c_str(), convSec, totalSec);
   }
   SetWindowTextW(g_app->hLblTextStatus, status);
 }
@@ -3145,11 +3145,11 @@ void UpdateTargetFilesEditBox() {
     if (sameDir) {
       std::wstring wDir = CompactDisplayPathW(Utf8ToWide(firstDir), g_app->hEditTargetFiles);
       if (g_app->settings.uiLang == UiLang::En) {
-        swprintf(buf, 512, L"%s (%zu files selected, batch)", wDir.c_str(), targets.size());
+        swprintf(buf, 512, L"%ls (%zu files selected, batch)", wDir.c_str(), targets.size());
       } else if (g_app->settings.uiLang == UiLang::ZhCn) {
-        swprintf(buf, 512, L"%s（已选择 %zu 个文件，批量转换）", wDir.c_str(), targets.size());
+        swprintf(buf, 512, L"%ls（已选择 %zu 个文件，批量转换）", wDir.c_str(), targets.size());
       } else {
-        swprintf(buf, 512, L"%s（已選取 %zu 個檔案，批次轉換）", wDir.c_str(), targets.size());
+        swprintf(buf, 512, L"%ls（已選取 %zu 個檔案，批次轉換）", wDir.c_str(), targets.size());
       }
     } else {
       if (g_app->settings.uiLang == UiLang::En) {
@@ -3253,7 +3253,7 @@ void UpdateFileSelectionStatus() {
   wchar_t buf[320];
   if (!g_app->droppedBatchFiles.empty()) {
     if (targets.size() == 1) {
-      swprintf(buf, 320, L"%s", Utf8ToWide(BaseNameUtf8(targets[0])).c_str());
+      swprintf(buf, 320, L"%ls", Utf8ToWide(BaseNameUtf8(targets[0])).c_str());
     } else if (g_app->settings.uiLang == UiLang::En) {
       swprintf(buf, 320, L"Batch target: %zu dropped/selected file(s).", targets.size());
     } else if (g_app->settings.uiLang == UiLang::ZhCn) {
@@ -3547,7 +3547,7 @@ void StartFileConversionJob() {
           g_app->latestProg.bytesTotal = total;
           g_app->latestProg.mbPerSec = mbps;
           wchar_t msg[256];
-          swprintf(msg, 256, L"(%zu/%zu) %s / %s (%.1f MB/s)",
+          swprintf(msg, 256, L"(%zu/%zu) %ls / %ls (%.1f MB/s)",
                    i + 1, files.size(), FormatBytesW(done).c_str(), FormatBytesW(total).c_str(), mbps);
           g_app->latestProg.statusText = msg;
           PostMessageW(hwnd, WM_APP_PROGRESS, 0, 0);
@@ -3586,13 +3586,13 @@ void StartFileConversionJob() {
       std::wstring cfgIdW = Utf8ToWide(cfgId);
       if (lang == UiLang::En) {
         if (res.cancelled) swprintf(buf, 256, L"Cancelled (%zu ok, %zu failed).", res.succeeded, res.failed);
-        else swprintf(buf, 256, L"Done! %zu ok, %zu failed | %.2f s (_%s suffix added)", res.succeeded, res.failed, res.elapsedSec, cfgIdW.c_str());
+        else swprintf(buf, 256, L"Done! %zu ok, %zu failed | %.2f s (_%ls suffix added)", res.succeeded, res.failed, res.elapsedSec, cfgIdW.c_str());
       } else if (lang == UiLang::ZhCn) {
         if (res.cancelled) swprintf(buf, 256, L"已取消（已完成 %zu 个，失败 %zu 个）。", res.succeeded, res.failed);
-        else swprintf(buf, 256, L"完成！成功 %zu 个，失败 %zu 个 ｜ 耗时 %.2f 秒（后缀 _%s）", res.succeeded, res.failed, res.elapsedSec, cfgIdW.c_str());
+        else swprintf(buf, 256, L"完成！成功 %zu 个，失败 %zu 个 ｜ 耗时 %.2f 秒（后缀 _%ls）", res.succeeded, res.failed, res.elapsedSec, cfgIdW.c_str());
       } else {
         if (res.cancelled) swprintf(buf, 256, L"已取消（已完成 %zu 檔，失敗 %zu 檔）。", res.succeeded, res.failed);
-        else swprintf(buf, 256, L"完成！成功 %zu 檔，失敗 %zu 檔 ｜ 耗時 %.2f 秒（後綴 _%s）", res.succeeded, res.failed, res.elapsedSec, cfgIdW.c_str());
+        else swprintf(buf, 256, L"完成！成功 %zu 檔，失敗 %zu 檔 ｜ 耗時 %.2f 秒（後綴 _%ls）", res.succeeded, res.failed, res.elapsedSec, cfgIdW.c_str());
       }
       res.summary = buf;
     } catch (const std::exception& e) {
