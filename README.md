@@ -64,6 +64,8 @@
 
 與官方 `opencc.exe` 參數相容（且 **CLI 模式不讀取 `opencc-plus.ini`**），並額外提供編碼指定、計時量測、`-t`／`-j`／`--threads` 與 `--chunk-kb`；圖形介面的分詞檢視以 `/` 分隔顯示，而 CLI `--segmentation` 則與官方相同輸出 JSON。
 
+![CLI 執行畫面](docs/screenshot_cli.png)
+
 | 參數 | 來源 | 說明 |
 |---|---|---|
 | `-c`, `--config <file>` | 官方相容 | 指定設定檔（如 `tw2sp_jieba.json`） |
