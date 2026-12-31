@@ -7,6 +7,7 @@
 
 #include "platform_io.hpp"
 #include "rapidjson/document.h"
+#include "resource_zip.hpp"
 #include "utf8_util.hpp"
 
 namespace opencc_plus {
@@ -163,6 +164,24 @@ bool CollectDictPairs(const rapidjson::Value& doc,
     throw std::runtime_error("Dict object missing string 'file'");
   }
   std::string fileName = doc["file"].GetString();
+  if (options.resourceZip) {
+    std::string raw;
+    if (!options.resourceZip->ReadFile(fileName, raw)) {
+      throw std::runtime_error("Resource file not found in zip: " + fileName);
+    }
+    if (type == "ocd2") {
+      std::unordered_map<std::string, std::vector<std::string>> multi;
+      PairList pairs = EntriesToPairs(LoadOcd2Buffer(raw.data(), raw.size(), fileName), multi);
+      pushSource(std::move(pairs), std::move(multi));
+      return true;
+    } else if (type == "text") {
+      std::unordered_map<std::string, std::vector<std::string>> multi;
+      PairList pairs = EntriesToPairs(LoadTextDictBuffer(raw.data(), raw.size()), multi);
+      pushSource(std::move(pairs), std::move(multi));
+      return true;
+    }
+    throw std::runtime_error("Unsupported dictionary type: " + type);
+  }
   std::string fullPath = ResolveFile(fileName, dirs);
   if (type == "ocd2") {
     std::unordered_map<std::string, std::vector<std::string>> multi;
@@ -219,7 +238,14 @@ std::unique_ptr<ConverterEngine> ConverterEngine::LoadFromFile(
     const std::string& configPath,
     const std::vector<std::string>& searchDirs,
     const ConfigOptions& options) {
-  std::string jsonText = ReadTextFile(configPath);
+  std::string jsonText;
+  if (options.resourceZip) {
+    if (!options.resourceZip->ReadFile(configPath, jsonText)) {
+      throw std::runtime_error("Config file not found in zip: " + configPath);
+    }
+  } else {
+    jsonText = ReadTextFile(configPath);
+  }
   rapidjson::Document doc;
   doc.Parse<rapidjson::kParseCommentsFlag | rapidjson::kParseTrailingCommasFlag>(
       jsonText.c_str());
@@ -245,8 +271,17 @@ std::unique_ptr<ConverterEngine> ConverterEngine::LoadFromFile(
     }
   } else if (options.normOverride == NormOverride::ForceOn) {
     try {
-      std::string compatPath = ResolveFile("CJK_Compatibility_Ideographs.ocd2", dirs);
-      auto d = FastDict::FromEntries(LoadOcd2File(compatPath));
+      std::shared_ptr<FastDict> d;
+      if (options.resourceZip) {
+        std::string raw;
+        if (!options.resourceZip->ReadFile("CJK_Compatibility_Ideographs.ocd2", raw)) {
+          throw std::runtime_error("Missing CJK_Compatibility_Ideographs.ocd2 in zip");
+        }
+        d = FastDict::FromEntries(LoadOcd2Buffer(raw.data(), raw.size(), "CJK_Compatibility_Ideographs.ocd2"));
+      } else {
+        std::string compatPath = ResolveFile("CJK_Compatibility_Ideographs.ocd2", dirs);
+        d = FastDict::FromEntries(LoadOcd2File(compatPath));
+      }
       if (d->ContainsNewlineInKey()) engine->normHasNewline_ = true;
       engine->normChain_.push_back(std::move(d));
     } catch (...) {
@@ -270,20 +305,43 @@ std::unique_ptr<ConverterEngine> ConverterEngine::LoadFromFile(
         userDictName = res["user_dict_path"].GetString();
       }
     }
-    std::string dictPath;
-    try {
-      dictPath = ResolveFile(dictName, dirs);
-    } catch (...) {
-      dictPath = ResolveFile("jieba_dict/jieba.dict.utf8", dirs);
+    if (options.resourceZip) {
+      std::string dictData;
+      std::string usedDictName = dictName;
+      if (!options.resourceZip->ReadFile(usedDictName, dictData)) {
+        usedDictName = "jieba_dict/jieba.dict.utf8";
+        if (!options.resourceZip->ReadFile(usedDictName, dictData)) {
+          throw std::runtime_error("Jieba dictionary not found in zip: " + dictName);
+        }
+      }
+      bool isOcd2 = (usedDictName.size() >= 5 &&
+                     usedDictName.compare(usedDictName.size() - 5, 5, ".ocd2") == 0);
+      std::string modelData;
+      if (!options.resourceZip->ReadFile(modelName, modelData)) {
+        throw std::runtime_error("HMM model not found in zip: " + modelName);
+      }
+      std::string userDictData;
+      if (!isOcd2) {
+        options.resourceZip->ReadFile(userDictName, userDictData);
+      }
+      engine->jieba_ = FastJieba::FromMemory(
+          dictData, isOcd2, usedDictName, modelData, modelName, userDictData);
+    } else {
+      std::string dictPath;
+      try {
+        dictPath = ResolveFile(dictName, dirs);
+      } catch (...) {
+        dictPath = ResolveFile("jieba_dict/jieba.dict.utf8", dirs);
+      }
+      std::string modelPath = ResolveFile(modelName, dirs);
+      std::string userDictPath;
+      try {
+        userDictPath = ResolveFile(userDictName, dirs);
+      } catch (...) {
+        userDictPath.clear();
+      }
+      engine->jieba_ = std::make_unique<FastJieba>(dictPath, modelPath, userDictPath);
     }
-    std::string modelPath = ResolveFile(modelName, dirs);
-    std::string userDictPath;
-    try {
-      userDictPath = ResolveFile(userDictName, dirs);
-    } catch (...) {
-      userDictPath.clear();
-    }
-    engine->jieba_ = std::make_unique<FastJieba>(dictPath, modelPath, userDictPath);
     engine->maxKeyCharsHint_ = std::max(engine->maxKeyCharsHint_,
                                         engine->jieba_->MaxWordRunes());
   };
@@ -300,7 +358,10 @@ std::unique_ptr<ConverterEngine> ConverterEngine::LoadFromFile(
     std::string segType = seg["type"].GetString();
     if (segType == "mmseg" || options.segOverride == SegOverride::ForceMmseg) {
       if (segType == "mmseg" && seg.HasMember("dict")) {
-        engine->mmsegDict_ = ParseDict(seg["dict"], dirs, ConfigOptions{true});
+        ConfigOptions segOpts;
+        segOpts.includeTofuRiskDictionaries = true;
+        segOpts.resourceZip = options.resourceZip;
+        engine->mmsegDict_ = ParseDict(seg["dict"], dirs, segOpts);
         if (engine->mmsegDict_) {
           engine->segHasNewline_ = engine->mmsegDict_->ContainsNewlineInKey();
           engine->maxKeyCharsHint_ = std::max(engine->maxKeyCharsHint_,
@@ -600,7 +661,15 @@ std::string ConverterEngine::ResolveConfigWithVirtualFallback(
     ConfigOptions& cfgOpts,
     bool* usedVirtual) {
   if (usedVirtual) *usedVirtual = false;
-  auto tryPath = [](const std::string& p) -> std::string {
+  auto tryPath = [&](const std::string& p) -> std::string {
+    if (cfgOpts.resourceZip) {
+      if (auto hit = cfgOpts.resourceZip->FindCanonicalName(p); !hit.empty()) return hit;
+      if (p.size() < 5 || p.compare(p.size() - 5, 5, ".json") != 0) {
+        std::string withJson = p + ".json";
+        if (auto hit = cfgOpts.resourceZip->FindCanonicalName(withJson); !hit.empty()) return hit;
+      }
+      return "";
+    }
     if (IsRegularFileUtf8(p)) return p;
     if (p.size() < 5 || p.compare(p.size() - 5, 5, ".json") != 0) {
       std::string withJson = p + ".json";
@@ -610,10 +679,12 @@ std::string ConverterEngine::ResolveConfigWithVirtualFallback(
   };
   auto resolveDirect = [&](const std::string& arg) -> std::string {
     if (auto hit = tryPath(arg); !hit.empty()) return hit;
-    for (const auto& d : searchDirs) {
-      if (d.empty()) continue;
-      std::string p = JoinPath(d, arg);
-      if (auto hit = tryPath(p); !hit.empty()) return hit;
+    if (!cfgOpts.resourceZip) {
+      for (const auto& d : searchDirs) {
+        if (d.empty()) continue;
+        std::string p = JoinPath(d, arg);
+        if (auto hit = tryPath(p); !hit.empty()) return hit;
+      }
     }
     return "";
   };

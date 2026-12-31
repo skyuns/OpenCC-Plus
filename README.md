@@ -39,7 +39,7 @@
       - **顯示差異 (Diff)**：`200 KB`
       - **檢視分詞 (`/`)**：`200 KB`（僅 Jieba 模式開放）
       - **候選字**：`200 KB`（點擊底線高亮字詞可切換一對多候選）
-    - **紀錄檔格式（`opencc-plus.log`）**：僅紀錄檔名與耗時（不含引擎欄位與完整路徑），格式為 `[時間] 模式 | 輸入檔名 -> 輸出檔名 (N bytes) | X.XX s | OK/FAIL/CANCEL`，取消勾選「紀錄」即停止寫入。
+    - **紀錄檔格式（`opencc-plus.log`）**：僅紀錄檔名與耗時（不含引擎欄位與完整路徑），格式為 `[時間] 模式 | 輸入檔名 -> 輸出檔名 (N bytes) | X.XX s | OK/FAIL/CANCEL`，取消勾選「紀錄」即停止寫入；最多保留最新 **100 筆**（超過自動移除最舊紀錄）；若執行檔目錄無寫入權限，會自動改存至 `%APPDATA%\OpenCC-Plus\opencc-plus.log`。
     - **最近 6 次（MRU）快捷列**，一鍵切換常用模式；內建額外 `*` 結巴模式以藍色標示（如 `t2s_jieba`、`tw2s_jieba`、`hk2s_jieba`）；設定與關於視窗皆為模態對話框。
     - 支援 **繁體中文 / 简体中文 / English** 三語介面，圖示與字體隨系統 DPI 縮放。
   - **命令列（帶參數啟動）**：相容官方 `opencc.exe` 常用參數，且 **CLI 模式不讀取 `opencc-plus.ini`**。
@@ -55,6 +55,7 @@
 1. 下載並解壓官方 [OpenCC](https://github.com/BYVoid/OpenCC/releases) Windows 攜帶版（建議 1.4.2 以上）。
 2. 將 `opencc-plus.exe` 放進官方 OpenCC 的 `bin/` 資料夾內。
 3. **雙擊啟動**：進入圖形介面（`檔案轉換` / `文字轉換`）。
+   - **設定檔儲存位置**：預設寫入執行檔同目錄的 `opencc-plus.ini`（方便綠色攜帶）；若所在目錄無寫入權限（例如置於 `C:\Program Files\`），會自動改存至 `%APPDATA%\OpenCC-Plus\opencc-plus.ini`，避免設定因權限不足而靜默遺失。
 4. **命令列啟動**：例如：
    ```bat
    opencc-plus.exe -c tw2sp_jieba.json -i input.txt -o output.txt
@@ -63,6 +64,8 @@
 ### CLI 參數說明
 
 與官方 `opencc.exe` 參數相容（且 **CLI 模式不讀取 `opencc-plus.ini`**），並額外提供編碼指定、計時量測、`-t`／`-j`／`--threads` 與 `--chunk-kb`；圖形介面的分詞檢視以 `/` 分隔顯示，而 CLI `--segmentation` 則與官方相同輸出 JSON。
+
+![CLI 執行畫面](docs/screenshot_cli.png)
 
 | 參數 | 來源 | 說明 |
 |---|---|---|
@@ -77,15 +80,15 @@
 | `--ambiguities` | 官方相容 | 輸出多義候選 JSONL（`def`／`lit`／`amb`／`end`） |
 | `--measured_result <file>` | 官方相容 | 將計時結果寫入指定 JSON 檔 |
 | `--noflush <0\|1>` | 官方相容 | 控制串流輸出是否即時 flush |
-| `--resource-zip <file>` | 官方相容（隱藏） | 檢查並回報 zip 資源檔狀態（對齊官方錯誤訊息與 exit code；目前尚未實作直接讀取 zip 詞庫） |
+| `--resource-zip <file>` | 官方相容（隱藏） | 直接從 ZIP 資源包讀取設定檔與詞典（透過 `miniz`，支援 `STORED` 與 `DEFLATE` 壓縮） |
 | `--`, `--ignore_rest` | 官方相容 | 停止解析後續參數並忽略 |
 | `--version` | 官方相容 | 顯示版本資訊並離開 |
 | `-h`, `--help` | 官方相容 | 顯示參數說明並離開 |
 | `--from-encoding`, `--encoding <enc>` | **Plus 額外** | 指定輸入編碼（預設自動偵測） |
 | `--to-encoding <enc>` | **Plus 額外** | 指定輸出編碼（預設同輸入編碼） |
 | `--measure` | **Plus 額外** | 於 `stderr` 輸出載入／轉換／總耗時 |
-| `-t`, `--threads <n>` (或 `-j <n>`) | **Plus 額外** | 指定執行緒數（預設：全部核心 − 2） |
-| `--chunk-kb <kb>` | **Plus 額外** | 指定平行切塊大小（KB，預設 `512`） |
+| `-t`, `--threads <n>` (或 `-j <n>`) | **Plus 額外** | 指定執行緒數（`0`=自動 或 `1..256`，預設：全部核心 − 2；異常或超界值直接報錯 `exit 1`） |
+| `--chunk-kb <kb>` | **Plus 額外** | 指定平行切塊大小（KB，`64..2048`，預設 `512`；異常或超界值直接報錯 `exit 1`，不套預設 `512`） |
 
 > **小篆（`seal`）顯示提醒**：`t2seal` / `s2seal` 使用 Unicode 18.0 小篆區塊（`U+3D000–U+3FC3F`），需另行安裝支援該區塊的字型（例如開源的 [Sealie](https://github.com/iebb/sealie)）。一般將小篆畫在普通漢字碼位的字型無法正確顯示轉換結果。
 
@@ -130,10 +133,10 @@
 | 模式 | 工具 / 版本 | 耗時（秒） | 平均（秒） | 相較官方加速 |
 |---|---|---|---:|---:|
 | `tw2s` | 官方 `opencc-v1.4.2.dev62`（1T） | 13.71 s / 13.57 s | **13.64 s** | 1.0× |
-| `tw2s` | **OpenCC Plus `0.0.5.0`** | 1.74 s / 1.73 s | **1.74 s** | **7.9×** |
+| `tw2s` | **OpenCC Plus `0.0.6.0`**（16T） | 1.75 s / 1.72 s | **1.74 s** | **7.9×** |
 | `tw2s` | **EmEditor OpenCC Plugin `0.0.8.2`**（16T） | 1.46 s | **1.46 s** | **9.3×** |
 | `tw2sp_jieba` | 官方 `opencc-v1.4.2.dev62`（1T） | 215.97 s / 210.65 s | **213.31 s** | 1.0× |
-| `tw2sp_jieba` | **OpenCC Plus `0.0.5.0`** | 4.58 s / 4.55 s | **4.57 s** | **46.7×** |
+| `tw2sp_jieba` | **OpenCC Plus `0.0.6.0`**（16T） | 4.47 s / 4.45 s | **4.46 s** | **47.8×** |
 | `tw2sp_jieba` | **EmEditor OpenCC Plugin `0.0.8.2`**（16T） | 2.39 s | **2.39 s** | **89.3×** |
 
 ---
@@ -178,6 +181,7 @@
 > 註：不支援早期 OpenCC 1.0.x 的 `.ocd`（Darts-Clone）格式。
 
 - **直接引用之官方相依套件**：`BYVoid/OpenCC` repo 內附之 `deps/rapidjson-1.1.0`（JSON 解析）與 `deps/marisa-0.3.1`（Trie 索引）。
+- **第三方 ZIP 解壓套件**：[`miniz 3.1.2`](https://github.com/richgel999/miniz)（[MIT License](src/third_party/miniz_LICENSE)），用於 `--resource-zip` 直接讀取壓縮資源包；官方 OpenCC 規定檔案須平放於 ZIP 根目錄且僅接受 `STORED`（不壓縮），OpenCC Plus 不限目錄層級（根目錄或任意子目錄皆可自動匹配）並同時支援 `STORED` 與 `DEFLATE` 壓縮。
 - **對齊官方規格與邏輯**：
   - `.ocd2` 二進位字典格式（`OPENCC_MARISA_0.2.5` + `SerializedValues`）讀取方式。
   - `.json` 設定管線（`normalization`、`segmentation`、`conversion_chain`、`group`、`inline`、`may_output_tofu`）語意與群組優先順序。
@@ -187,10 +191,21 @@
 
 ---
 
+## 進化過程與比較
+
+| 程式 | 形式 | 詞庫 | 連結 |
+|---|---|---|---|
+| EmEditor-OpenCC-Macro | EmEditor 巨集（三種邏輯） | 巨集內嵌 | https://github.com/skyuns/EmEditor-OpenCC-Macro |
+| EmEditor-OpenCC-Plugin | EmEditor 外掛 DLL | DLL 內嵌 | https://github.com/skyuns/EmEditor-OpenCC-Plugin |
+| OpenCC-Plus | 單一 exe，GUI+CLI | 外部官方詞庫 | https://github.com/skyuns/OpenCC-Plus |
+| OpenCC-Pro | 單一 exe，GUI+CLI | 內建官方詞庫，外部優先 | https://github.com/skyuns/OpenCC-Pro |
+
+---
+
 ## 授權與分工
 
 - **作者**：skyuns
-- **授權**：[Apache-2.0 License](LICENSE)
+- **授權**：[Apache-2.0 License](LICENSE)（第三方授權：[miniz](src/third_party/miniz_LICENSE)／[cppjieba](src/third_party/cppjieba_LICENSE)／[rapidjson](src/third_party/rapidjson_LICENSE)／[marisa](src/third_party/marisa_LICENSE)）｜未包含詞庫，須配合 BYVoid/OpenCC 詞庫
 - **分工說明**：
   - 方案計畫：由 **Muse** 草擬。
   - 邏輯程式碼、圖示、編譯與說明文件：**100% Antigravity 自主生成**。

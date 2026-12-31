@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -32,6 +33,11 @@ class FastJieba {
  public:
   FastJieba(const std::string& dictPath, const std::string& modelPath,
             const std::string& userDictPath = "");
+
+  static std::unique_ptr<FastJieba> FromMemory(
+      const std::string& dictData, bool dictIsOcd2, const std::string& dictLabel,
+      const std::string& modelData, const std::string& modelLabel,
+      const std::string& userDictData = "");
 
   // Segments UTF-8 text and invokes cb(std::string_view segment) for every emitted token.
   // Exact behavioral parity with cppjieba MixSegment (hmm=true) used by OpenCC jieba plugin.
@@ -128,9 +134,13 @@ class FastJieba {
     return it == emitNonBmp_[y].end() ? kMinDouble : it->second;
   }
 
+  FastJieba() = default;
   int32_t FindChild(const Node& node, uint32_t r) const noexcept;
   void LoadDict(const std::string& dictPath, const std::string& userDictPath = "");
+  void LoadDictFromData(const std::string& dictData, bool isOcd2, const std::string& dictLabel,
+                        const std::string& userDictData = "");
   void LoadHmmModel(const std::string& modelPath);
+  void LoadHmmModelFromData(const std::string& content, const std::string& modelLabel);
 
   template <typename Callback>
   void CutRange(const char* base, const JiebaRune* rs, size_t n,

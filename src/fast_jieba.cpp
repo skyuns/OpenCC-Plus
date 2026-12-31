@@ -92,7 +92,44 @@ FastJieba::FastJieba(const std::string& dictPath, const std::string& modelPath,
   LoadHmmModel(modelPath);
 }
 
+std::unique_ptr<FastJieba> FastJieba::FromMemory(
+    const std::string& dictData, bool dictIsOcd2, const std::string& dictLabel,
+    const std::string& modelData, const std::string& modelLabel,
+    const std::string& userDictData) {
+  std::unique_ptr<FastJieba> j(new FastJieba());
+  j->LoadDictFromData(dictData, dictIsOcd2, dictLabel, userDictData);
+  j->LoadHmmModelFromData(modelData, modelLabel);
+  return j;
+}
+
 void FastJieba::LoadDict(const std::string& dictPath, const std::string& userDictPath) {
+  auto readBinaryFileUtf8 = [](const std::string& p) -> std::string {
+    FILE* fp = OpenFileUtf8(p, "rb");
+    if (!fp) throw std::runtime_error("Cannot open jieba dictionary: " + p);
+    std::string buf;
+    char tmp[65536];
+    size_t n = 0;
+    while ((n = std::fread(tmp, 1, sizeof(tmp), fp)) > 0) buf.append(tmp, n);
+    std::fclose(fp);
+    return buf;
+  };
+  bool isOcd2 = (dictPath.size() >= 5 &&
+                 dictPath.compare(dictPath.size() - 5, 5, ".ocd2") == 0);
+  std::string dictData = readBinaryFileUtf8(dictPath);
+  std::string userDictData;
+  if (!isOcd2 && !userDictPath.empty()) {
+    try {
+      userDictData = readBinaryFileUtf8(userDictPath);
+    } catch (...) {
+      // Optional user dict unreadable; ignore safely
+    }
+  }
+  LoadDictFromData(dictData, isOcd2, dictPath, userDictData);
+}
+
+void FastJieba::LoadDictFromData(const std::string& dictData, bool isOcd2,
+                                 const std::string& dictLabel,
+                                 const std::string& userDictData) {
   struct RawItem {
     std::string word;
     double freq = 0.0;
@@ -103,12 +140,10 @@ void FastJieba::LoadDict(const std::string& dictPath, const std::string& userDic
   double baseFreqSum = 0.0;
   bool sawMetadata = false;
 
-  bool isOcd2 = (dictPath.size() >= 5 &&
-                 dictPath.compare(dictPath.size() - 5, 5, ".ocd2") == 0);
   if (isOcd2) {
-    auto entries = LoadOcd2File(dictPath);
+    auto entries = LoadOcd2Buffer(dictData.data(), dictData.size(), dictLabel);
     if (entries.empty()) {
-      throw std::runtime_error("Merged jieba dictionary is empty: " + dictPath);
+      throw std::runtime_error("Merged jieba dictionary is empty: " + dictLabel);
     }
     items.reserve(entries.size());
     for (const auto& entry : entries) {
@@ -146,21 +181,9 @@ void FastJieba::LoadDict(const std::string& dictPath, const std::string& userDic
       items.push_back(std::move(raw));
     }
   } else {
-    auto readTextFileUtf8 = [](const std::string& p) -> std::string {
-      FILE* fp = OpenFileUtf8(p, "rb");
-      if (!fp) throw std::runtime_error("Cannot open text jieba dictionary: " + p);
-      std::string buf;
-      char tmp[65536];
-      size_t n = 0;
-      while ((n = std::fread(tmp, 1, sizeof(tmp), fp)) > 0) buf.append(tmp, n);
-      std::fclose(fp);
-      return buf;
-    };
-
     // Legacy OpenCC 1.4.2 plain-text jieba.dict.utf8 (+ optional user.dict.utf8)
     sawMetadata = true;
-    std::string data = readTextFileUtf8(dictPath);
-    std::istringstream in(data);
+    std::istringstream in(dictData);
     std::string line;
     bool firstLine = true;
     while (std::getline(in, line)) {
@@ -182,41 +205,36 @@ void FastJieba::LoadDict(const std::string& dictPath, const std::string& userDic
       baseFreqSum += raw.freq;
       items.push_back(std::move(raw));
     }
-    if (!userDictPath.empty()) {
-      try {
-        std::string udata = readTextFileUtf8(userDictPath);
-        std::istringstream uin(udata);
-        bool ufirst = true;
-        while (std::getline(uin, line)) {
-          if (ufirst && line.size() >= 3 &&
-              static_cast<unsigned char>(line[0]) == 0xEF &&
-              static_cast<unsigned char>(line[1]) == 0xBB &&
-              static_cast<unsigned char>(line[2]) == 0xBF) {
-            line.erase(0, 3);
-          }
-          ufirst = false;
-          TrimInPlace(line);
-          if (line.empty() || line[0] == '#') continue;
-          auto parts = SplitString(line, ' ');
-          if (parts.empty()) continue;
-          RawItem raw;
-          raw.word = std::move(parts[0]);
-          raw.contributes = false;
-          double parsed = 0.0;
-          if (parts.size() >= 2 && ParseNonNegativeDouble(parts[1], parsed) && parsed > 0.0) {
-            raw.freq = parsed;
-            raw.usesDefault = false;
-          } else {
-            raw.usesDefault = true;
-          }
-          items.push_back(std::move(raw));
+    if (!userDictData.empty()) {
+      std::istringstream uin(userDictData);
+      bool ufirst = true;
+      while (std::getline(uin, line)) {
+        if (ufirst && line.size() >= 3 &&
+            static_cast<unsigned char>(line[0]) == 0xEF &&
+            static_cast<unsigned char>(line[1]) == 0xBB &&
+            static_cast<unsigned char>(line[2]) == 0xBF) {
+          line.erase(0, 3);
         }
-      } catch (...) {
-        // Optional user dict unreadable; ignore safely
+        ufirst = false;
+        TrimInPlace(line);
+        if (line.empty() || line[0] == '#') continue;
+        auto parts = SplitString(line, ' ');
+        if (parts.empty()) continue;
+        RawItem raw;
+        raw.word = std::move(parts[0]);
+        raw.contributes = false;
+        double parsed = 0.0;
+        if (parts.size() >= 2 && ParseNonNegativeDouble(parts[1], parsed) && parsed > 0.0) {
+          raw.freq = parsed;
+          raw.usesDefault = false;
+        } else {
+          raw.usesDefault = true;
+        }
+        items.push_back(std::move(raw));
       }
     }
     if (items.empty()) {
-      throw std::runtime_error("Text jieba dictionary is empty: " + dictPath);
+      throw std::runtime_error("Text jieba dictionary is empty: " + dictLabel);
     }
   }
 
@@ -351,10 +369,14 @@ void FastJieba::LoadHmmModel(const std::string& modelPath) {
     }
   }
   std::fclose(fp);
+  LoadHmmModelFromData(content, modelPath);
+}
+
+void FastJieba::LoadHmmModelFromData(const std::string& content, const std::string& modelLabel) {
   std::istringstream in(content);
   std::string line;
   if (!GetNextModelLine(in, line)) {
-    throw std::runtime_error("HMM model missing startProb: " + modelPath);
+    throw std::runtime_error("HMM model missing startProb: " + modelLabel);
   }
   auto sp = SplitString(line, ' ');
   if (sp.size() != kStatusSum) {

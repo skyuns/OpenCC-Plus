@@ -18,8 +18,14 @@ struct RawDictEntry {
 // Loads all entries from an OpenCC .ocd2 (OPENCC_MARISA_0.2.5) file.
 std::vector<RawDictEntry> LoadOcd2File(const std::string& path);
 
+// Loads all entries from an in-memory OpenCC .ocd2 buffer.
+std::vector<RawDictEntry> LoadOcd2Buffer(const char* data, size_t size, const std::string& label);
+
 // Loads all entries from an OpenCC tab-separated text dictionary file.
 std::vector<RawDictEntry> LoadTextDictFile(const std::string& path);
+
+// Loads all entries from an in-memory OpenCC tab-separated text dictionary buffer.
+std::vector<RawDictEntry> LoadTextDictBuffer(const char* data, size_t size);
 
 struct MatchResult {
   bool matched = false;

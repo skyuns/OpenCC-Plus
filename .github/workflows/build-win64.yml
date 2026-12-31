@@ -44,10 +44,11 @@ jobs:
           RJ="/tmp/opencc-deps/deps/rapidjson-1.1.0"
           MR="/tmp/opencc-deps/deps/marisa-0.3.1/include"
           x86_64-w64-mingw32-windres -I src src/opencc_plus.rc -O coff -o /tmp/opencc_plus.res
+          x86_64-w64-mingw32-clang -O3 -static -c src/third_party/miniz.c -o /tmp/miniz.o
           x86_64-w64-mingw32-clang++ -O3 -std=c++20 -Wall -Wextra -DUNICODE -D_UNICODE -mwindows -pthread -static \
             -Isrc -I"$RJ" -I"$MR" \
             src/main.cpp src/gui_win32.cpp src/ocd2_loader.cpp src/fast_jieba.cpp \
-            src/config_engine.cpp src/stream_engine.cpp src/encoding.cpp /tmp/opencc_plus.res \
+            src/config_engine.cpp src/stream_engine.cpp src/encoding.cpp /tmp/miniz.o /tmp/opencc_plus.res \
             /tmp/marisa-build/libmarisa.a \
             -lcomctl32 -lcomdlg32 -lshell32 -lversion -lole32 -lshlwapi -lgdi32 -luser32 -luxtheme -ld2d1 -ldwrite \
             -o opencc-plus.exe

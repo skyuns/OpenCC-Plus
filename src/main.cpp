@@ -12,6 +12,7 @@
 #include "rapidjson/prettywriter.h"
 #include "rapidjson/stringbuffer.h"
 #include "rapidjson/writer.h"
+#include "resource_zip.hpp"
 #include "stream_engine.hpp"
 
 #ifdef _WIN32
@@ -20,32 +21,60 @@
 
 namespace {
 
-constexpr const char* kAppVersion = "0.0.5.4";
+constexpr const char* kAppVersion = "0.0.6.0";
 
 enum class OutputMode { Convert, Segmentation, Inspect, Ambiguities };
 
-void PrintUsage(const char* prog) {
-  std::cerr
-      << "OpenCC Plus v" << kAppVersion << "\n"
-      << "Usage: " << prog << " [options]\n"
-      << "  -c, --config <file>                  Configuration file (e.g. tw2sp_jieba.json)\n"
+bool ParseStrictUInt(const std::string& s, size_t minVal, size_t maxVal, size_t& out) {
+  if (s.empty()) return false;
+  size_t val = 0;
+  for (unsigned char ch : s) {
+    if (ch < '0' || ch > '9') return false;
+    size_t digit = static_cast<size_t>(ch - '0');
+    if (val > (maxVal - digit) / 10) return false;
+    val = val * 10 + digit;
+  }
+  if (val < minVal || val > maxVal) return false;
+  out = val;
+  return true;
+}
+
+void PrintUsage(const char* prog, std::ostream& os = std::cout) {
+  std::string progName = prog ? prog : "opencc-plus";
+  size_t slashPos = progName.find_last_of("/\\");
+  if (slashPos != std::string::npos) {
+    progName = progName.substr(slashPos + 1);
+  }
+  os
+      << "\nOpenCC Plus v" << kAppVersion << "\n"
+      << "Author: skyuns | License: Apache-2.0 (includes miniz, MIT License)\n"
+      << "Project: https://github.com/skyuns/OpenCC-Plus\n"
+      << "Usage: " << progName << " [options]\n"
+      << "  -c, --config <file>                  Config file (e.g. tw2s.json, or any *_jieba virtual variant or custom .json)\n"
       << "  -i, --input <file>                   Input file (default: stdin)\n"
       << "  -o, --output <file>                  Output file (default: stdout)\n"
       << "  --path <dir>                         Additional search path for configs/dicts\n"
       << "  --in-place                           Allow -i and -o to refer to the same file\n"
-      << "  --from-encoding <enc>                [Plus] utf8|auto|utf16le|utf16be|big5|gbk|gb18030|shift_jis|euc-jp|iso-2022-jp\n"
-      << "  --to-encoding <enc>                  [Plus] same|utf8|utf16le|utf16be|big5|gbk|gb18030|shift_jis|euc-jp|iso-2022-jp\n"
-      << "  -t, --threads <N> (or -j <N>)        [Plus] Worker threads (default: auto)\n"
-      << "  --chunk-kb <KB>                      [Plus] Target chunk size in KB (default: 512)\n"
       << "  --include-tofu-risk-dictionaries     Include dictionaries with may_output_tofu\n"
       << "  --segmentation                       Output segmentation result as JSON per line\n"
       << "  --inspect                            Output full per-stage inspection JSON per line\n"
       << "  --ambiguities                        Output ambiguity JSONL stream (def/lit/amb/end)\n"
       << "  --measured_result <file>             Write timing measurement JSON to <file>\n"
-      << "  --noflush <bool>                     Accepted for official CLI compatibility\n"
-      << "  --measure                            Print load/convert timing to stderr\n"
+      << "  --noflush <0|1>                      Accepted for official CLI compatibility\n"
+      << "  --resource-zip <file>                Load configs and dicts from ZIP (STORED/DEFLATE)\n"
+      << "  --, --ignore_rest                    Stop parsing remaining arguments\n"
+      << "  --from-encoding, --encoding <enc>    [Plus] utf8|auto|utf16le|utf16be|big5|gbk|gb18030|shift_jis|euc-jp|iso-2022-jp\n"
+      << "  --to-encoding <enc>                  [Plus] same|utf8|utf16le|utf16be|big5|gbk|gb18030|shift_jis|euc-jp|iso-2022-jp\n"
+      << "  -t, --threads <N> (or -j <N>)        [Plus] Worker threads, 0=auto or 1..256 (default: auto)\n"
+      << "  --chunk-kb <KB>                      [Plus] Target chunk size in KB, 64..2048 (default: 512)\n"
+      << "  --measure                            [Plus] Print load/convert timing to stderr\n"
       << "  --version                            Display version information and exit\n"
-      << "  -h, --help                           Show this help message\n";
+      << "  -h, --help                           Show this help message\n"
+      << "\n"
+      << "Common built-in config names (requires OpenCC dictionaries):\n"
+      << "  s2t, t2s, s2tw, tw2s, s2hk, hk2s, s2twp, tw2sp, t2tw, tw2t, t2hk, hk2t, t2jp, jp2t,\n"
+      << "  s2t_jieba, s2tw_jieba, s2twp_jieba, tw2s_jieba, tw2sp_jieba, s2hk_jieba, hk2s_jieba\n"
+      << "Press Enter to return to the command prompt.\n";
 }
 
 bool ReadLineBinary(FILE* fp, std::string& line) {
@@ -141,6 +170,9 @@ std::string SerializeInspectJson(const opencc_plus::InspectResult& r) {
 }
 
 void WriteMeasuredResultJson(const std::string& path,
+                             const std::string& configArg,
+                             const std::string& inputPath,
+                             const std::string& outputPath,
                              double loadMs,
                              double convertMs,
                              double writeMs,
@@ -151,7 +183,32 @@ void WriteMeasuredResultJson(const std::string& path,
                              OutputMode mode) {
   rapidjson::StringBuffer buf;
   rapidjson::PrettyWriter<rapidjson::StringBuffer> w(buf);
+  (void)lineByLine;
+  const char* m = "line_by_line";
+  const char* om = "convert";
+  if (mode == OutputMode::Segmentation) {
+    m = "segmentation";
+    om = "segmentation";
+  } else if (mode == OutputMode::Inspect) {
+    m = "inspect";
+    om = "inspect";
+  } else if (mode == OutputMode::Ambiguities) {
+    m = "ambiguities";
+    om = "ambiguities";
+  }
   w.StartObject();
+  w.Key("config");
+  w.String(configArg.data(), static_cast<rapidjson::SizeType>(configArg.size()));
+  w.Key("input");
+  if (inputPath.empty()) w.Null();
+  else w.String(inputPath.data(), static_cast<rapidjson::SizeType>(inputPath.size()));
+  w.Key("output");
+  if (outputPath.empty()) w.Null();
+  else w.String(outputPath.data(), static_cast<rapidjson::SizeType>(outputPath.size()));
+  w.Key("mode");
+  w.String(m);
+  w.Key("output_mode");
+  w.String(om);
   w.Key("load_ms");
   w.Double(loadMs);
   w.Key("convert_ms");
@@ -164,14 +221,6 @@ void WriteMeasuredResultJson(const std::string& path,
   w.Uint64(inputBytes);
   w.Key("output_bytes");
   w.Uint64(outputBytes);
-  w.Key("line_by_line");
-  w.Bool(lineByLine);
-  w.Key("mode");
-  const char* m = "convert";
-  if (mode == OutputMode::Segmentation) m = "segmentation";
-  else if (mode == OutputMode::Inspect) m = "inspect";
-  else if (mode == OutputMode::Ambiguities) m = "ambiguities";
-  w.String(m);
   w.EndObject();
 
   FILE* fp = opencc_plus::OpenFileUtf8(path, "wb");
@@ -283,6 +332,7 @@ int main(int argc, char* argv[]) {
   std::string inputPath;
   std::string outputPath;
   std::string measuredResultPath;
+  std::string resourceZipPath;
   std::vector<std::string> extraPaths;
   opencc_plus::ConfigOptions cfgOpts;
   opencc_plus::StreamOptions streamOpts;
@@ -309,18 +359,30 @@ int main(int argc, char* argv[]) {
     } else if ((arg == "--from-encoding" || arg == "--encoding") && i + 1 < args.size()) {
       if (!opencc_plus::ParseEncodingName(args[++i], fromEnc)) {
         std::cerr << "Unknown encoding: " << args[i] << "\n";
-        return 2;
+        return 1;
       }
       fromEncExplicit = true;
     } else if (arg == "--to-encoding" && i + 1 < args.size()) {
       if (!opencc_plus::ParseEncodingName(args[++i], toEnc)) {
         std::cerr << "Unknown encoding: " << args[i] << "\n";
-        return 2;
+        return 1;
       }
     } else if ((arg == "-t" || arg == "-j" || arg == "--threads") && i + 1 < args.size()) {
-      streamOpts.numThreads = static_cast<size_t>(std::strtoul(args[++i].c_str(), nullptr, 10));
+      const std::string& val = args[++i];
+      size_t threads = 0;
+      if (!ParseStrictUInt(val, 0, 256, threads)) {
+        std::cerr << "Invalid value for " << arg << ": " << val << " (expected integer 0..256)\n";
+        return 1;
+      }
+      streamOpts.numThreads = threads;
     } else if (arg == "--chunk-kb" && i + 1 < args.size()) {
-      streamOpts.chunkTargetBytes = static_cast<size_t>(std::strtoul(args[++i].c_str(), nullptr, 10)) * 1024;
+      const std::string& val = args[++i];
+      size_t chunkKb = 0;
+      if (!ParseStrictUInt(val, 64, 2048, chunkKb)) {
+        std::cerr << "Invalid value for --chunk-kb: " << val << " (expected integer 64..2048)\n";
+        return 1;
+      }
+      streamOpts.chunkTargetBytes = chunkKb * 1024;
     } else if (arg == "--include-tofu-risk-dictionaries") {
       cfgOpts.includeTofuRiskDictionaries = true;
     } else if (arg == "--segmentation") {
@@ -335,17 +397,13 @@ int main(int argc, char* argv[]) {
     } else if (arg == "--measured_result" && i + 1 < args.size()) {
       measuredResultPath = args[++i];
     } else if (arg == "--noflush" && i + 1 < args.size()) {
-      ++i;  // accepted for official CLI compatibility
-    } else if (arg == "--resource-zip" && i + 1 < args.size()) {
-      const std::string& zipPath = args[++i];
-      FILE* zf = opencc_plus::OpenFileUtf8(zipPath, "rb");
-      if (!zf) {
-        std::cerr << zipPath << " not found or not accessible.\n";
+      const std::string& val = args[++i];
+      if (val != "0" && val != "1") {
+        std::cerr << "Invalid value for --noflush: " << val << " (expected 0 or 1)\n";
         return 1;
       }
-      std::fclose(zf);
-      std::cerr << "error: --resource-zip is not yet supported in OpenCC Plus.\n";
-      return 1;
+    } else if (arg == "--resource-zip" && i + 1 < args.size()) {
+      resourceZipPath = args[++i];
     } else if (arg == "--" || arg == "--ignore_rest") {
       break;  // stop parsing remaining arguments (matches official TCLAP behavior)
     } else if (arg == "--measure") {
@@ -354,18 +412,18 @@ int main(int argc, char* argv[]) {
       std::cout << "OpenCC Plus " << kAppVersion << "\n";
       return 0;
     } else if (arg == "-h" || arg == "--help") {
-      PrintUsage(args.empty() ? "opencc-plus" : args[0].c_str());
+      PrintUsage(args.empty() ? "opencc-plus" : args[0].c_str(), std::cout);
       return 0;
     } else {
       std::cerr << "Unknown or incomplete argument: " << arg << "\n";
-      PrintUsage(args.empty() ? "opencc-plus" : args[0].c_str());
-      return 2;
+      PrintUsage(args.empty() ? "opencc-plus" : args[0].c_str(), std::cerr);
+      return 1;
     }
   }
 
   if (modeFlags > 1) {
     std::cerr << "error: --segmentation, --inspect and --ambiguities are mutually exclusive.\n";
-    return 2;
+    return 1;
   }
 
   if (configArg.empty()) {
@@ -374,6 +432,12 @@ int main(int argc, char* argv[]) {
 
   try {
     auto t0 = std::chrono::steady_clock::now();
+
+    std::unique_ptr<opencc_plus::ResourceZip> resourceZip;
+    if (!resourceZipPath.empty()) {
+      resourceZip = opencc_plus::ResourceZip::OpenFromFile(resourceZipPath);
+      cfgOpts.resourceZip = resourceZip.get();
+    }
 
     std::vector<std::string> searchDirs = extraPaths;
     std::string exeDir = opencc_plus::GetExeDirUtf8();
@@ -572,7 +636,8 @@ int main(int argc, char* argv[]) {
     double convTotalMs = std::chrono::duration<double, std::milli>(t2 - t1).count();
 
     if (!measuredResultPath.empty()) {
-      WriteMeasuredResultJson(measuredResultPath, loadMs, stats.convertMs, stats.writeMs,
+      WriteMeasuredResultJson(measuredResultPath, configArg, inputPath, outputPath,
+                              loadMs, stats.convertMs, stats.writeMs,
                               totalMs, stats.inputBytes, stats.outputBytes, lineByLine, outputMode);
     }
 
