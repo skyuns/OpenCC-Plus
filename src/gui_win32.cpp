@@ -571,6 +571,7 @@ struct AppState {
 
   // Controls
   HWND hTabFiles = nullptr, hTabText = nullptr, hLblLang = nullptr, hCbUiLang = nullptr, hBtnSettings = nullptr, hBtnHelp = nullptr;
+  HWND hSettingsDlg = nullptr;
   HWND hLblSrc = nullptr, hCbSrc = nullptr, hBtnSwapLang = nullptr, hLblDst = nullptr, hCbDst = nullptr;
   HWND hChkPhrases = nullptr, hChkJieba = nullptr, hLblCfg = nullptr, hCbConfig = nullptr, hLblSealHint = nullptr;
   HWND hLblMru = nullptr;
@@ -4266,10 +4267,17 @@ LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       }
       break;
     }
+    case WM_KEYDOWN:
+      if (wp == VK_ESCAPE) {
+        DestroyWindow(hwnd);
+        return 0;
+      }
+      break;
     case WM_CLOSE:
       DestroyWindow(hwnd);
       return 0;
     case WM_DESTROY:
+      if (g_app && g_app->hSettingsDlg == hwnd) g_app->hSettingsDlg = nullptr;
       if (g_app && g_app->hwnd) {
         EnableWindow(g_app->hwnd, TRUE);
         SetForegroundWindow(g_app->hwnd);
@@ -4307,6 +4315,7 @@ void ShowSettingsDialog() {
     EnableWindow(g_app->hwnd, TRUE);
     return;
   }
+  g_app->hSettingsDlg = dlg;
   auto mk = [&](const wchar_t* cls, const wchar_t* txt, DWORD style, int cx, int cy, int cw, int ch, int id) {
     HWND h = CreateWindowExW(0, cls, txt, WS_CHILD | WS_VISIBLE | style,
                              S(cx), S(cy), S(cw), S(ch), dlg,
@@ -5412,6 +5421,14 @@ int RunGuiApp(HINSTANCE hInstance) {
 
   MSG msg{};
   while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+    // Esc in the settings dialog = Cancel (discard, do not save).
+    // Focus is usually on a child control, so intercept here instead of
+    // relying on the dialog's own WM_KEYDOWN.
+    if (msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE && state.hSettingsDlg &&
+        (msg.hwnd == state.hSettingsDlg || IsChild(state.hSettingsDlg, msg.hwnd))) {
+      PostMessageW(state.hSettingsDlg, WM_COMMAND, ID_SET_CANCEL, 0);
+      continue;
+    }
     TranslateMessage(&msg);
     DispatchMessageW(&msg);
   }
