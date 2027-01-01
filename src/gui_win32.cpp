@@ -46,7 +46,7 @@
 namespace opencc_plus {
 namespace {
 
-constexpr const wchar_t* kAppVerW = L"0.0.6.1";
+constexpr const wchar_t* kAppVerW = L"0.0.6.2";
 constexpr const wchar_t* kGitHubUrl = L"https://github.com/skyuns/OpenCC-Plus";
 constexpr int IDI_APPICON = 101;
 constexpr size_t kLiveConvertMaxChars = 200 * 1024;
