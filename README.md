@@ -135,10 +135,10 @@
 | 模式 | 工具 / 版本 | 耗時（秒） | 平均（秒） | 相較官方加速 |
 |---|---|---|---:|---:|
 | `tw2s` | 官方 `opencc-v1.4.2.dev62`（1T） | 13.71 s / 13.57 s | **13.64 s** | 1.0× |
-| `tw2s` | **OpenCC Plus `0.0.6.0`**（16T） | 1.75 s / 1.72 s | **1.74 s** | **7.9×** |
+| `tw2s` | **OpenCC Plus `0.0.6.2`**（16T） | 1.51 s / 1.55 s | **1.53 s** | **8.9×** |
 | `tw2s` | **EmEditor OpenCC Plugin `0.0.8.2`**（16T） | 1.46 s | **1.46 s** | **9.3×** |
 | `tw2sp_jieba` | 官方 `opencc-v1.4.2.dev62`（1T） | 215.97 s / 210.65 s | **213.31 s** | 1.0× |
-| `tw2sp_jieba` | **OpenCC Plus `0.0.6.0`**（16T） | 4.47 s / 4.45 s | **4.46 s** | **47.8×** |
+| `tw2sp_jieba` | **OpenCC Plus `0.0.6.2`**（16T） | 4.11 s / 4.18 s | **4.15 s** | **51.5×** |
 | `tw2sp_jieba` | **EmEditor OpenCC Plugin `0.0.8.2`**（16T） | 2.39 s | **2.39 s** | **89.3×** |
 
 ---
@@ -189,7 +189,7 @@
   - `.json` 設定管線（`normalization`、`segmentation`、`conversion_chain`、`group`、`inline`、`may_output_tofu`）語意與群組優先順序。
   - `fast_jieba` 演算法對齊 `BYVoid/OpenCC` 之 `JiebaSegmentation.cpp` + `cppjieba`（權重公式、`SPECIAL_SEPARATORS`、DAG+DP、Viterbi HMM），並相容新版 `jieba_merged.ocd2` 與舊版 `.utf8` 結巴詞典檔。
   - CLI 輸出規格：`--segmentation`、`--inspect`、`--ambiguities`（`def`／`lit`／`amb`／`end` JSONL）與 `--measured_result`。
-- **自行重新實作部分**：多執行緒智慧邊界切塊串流引擎、BMP 查找表 `FastDict`、`fast_jieba` 零每句配置優化、多編碼自動偵測、以及 Win32 雙模式圖形介面。
+- **自行重新實作部分**：多執行緒智慧邊界切塊串流引擎、BMP 查找表 `FastDict`（含 SWAR ASCII 與 8 KiB BMP 候選位元圖跳過）、`fast_jieba` 零每句配置優化、多編碼自動偵測、以及 Win32 雙模式圖形介面。
 
 ---
 
