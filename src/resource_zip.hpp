@@ -62,6 +62,39 @@ class ResourceZip {
     return zip;
   }
 
+  static std::unique_ptr<ResourceZip> OpenFromMemory(const void* data, size_t size) {
+    if (!data || size == 0) return nullptr;
+    auto zip = std::make_unique<ResourceZip>();
+    const auto* bytes = static_cast<const uint8_t*>(data);
+    zip->archiveBytes_.assign(bytes, bytes + size);
+    std::memset(&zip->za_, 0, sizeof(zip->za_));
+    if (!mz_zip_reader_init_mem(&zip->za_, zip->archiveBytes_.data(), zip->archiveBytes_.size(), 0)) {
+      return nullptr;
+    }
+    zip->initialized_ = true;
+    const mz_uint count = mz_zip_reader_get_num_files(&zip->za_);
+    for (mz_uint i = 0; i < count; ++i) {
+      if (mz_zip_reader_is_file_a_directory(&zip->za_, i)) continue;
+      std::string rawName = GetEntryFilenameLocked(zip->za_, i);
+      std::string norm = NormalizePath(rawName);
+      if (!norm.empty()) {
+        zip->exactMap_[norm] = i;
+        std::string base = Basename(norm);
+        if (!base.empty() && zip->baseMap_.find(base) == zip->baseMap_.end()) {
+          zip->baseMap_[base] = i;
+        }
+      }
+    }
+    return zip;
+  }
+
+  std::vector<std::string> ListNames() const {
+    std::vector<std::string> names;
+    names.reserve(exactMap_.size());
+    for (const auto& kv : exactMap_) names.push_back(kv.first);
+    return names;
+  }
+
   bool Exists(const std::string& name) const {
     return FindIndex(name) != kInvalidIndex;
   }

@@ -42,12 +42,46 @@
 #include "stream_engine.hpp"
 #include "utf8_util.hpp"
 #include "virtual_text_buffer.hpp"
+#ifdef OPENCC_EDITION_PRO
+#include "embedded_zip.hpp"
+#endif
 
 namespace opencc_plus {
 namespace {
 
-constexpr const wchar_t* kAppVerW = L"0.0.6.3";
+#ifndef OPENCC_APP_VERSION
+#define OPENCC_APP_VERSION "0.0.6.3"
+#endif
+#define OPENCC_WIDE_IMPL(x) L##x
+#define OPENCC_WIDE(x) OPENCC_WIDE_IMPL(x)
+
+constexpr const wchar_t* kAppVerW = OPENCC_WIDE(OPENCC_APP_VERSION);
+#ifdef OPENCC_EDITION_PRO
+constexpr const wchar_t* kAppNameW = L"OpenCC Pro";
+constexpr const wchar_t* kGitHubUrl = L"https://github.com/skyuns/OpenCC-Pro";
+constexpr const char* kIniFileName = "\\opencc-pro.ini";
+constexpr const char* kIniProbeName = "\\.opencc_pro_write_test.tmp";
+constexpr const wchar_t* kAppDataDirW = L"\\OpenCC-Pro";
+constexpr const wchar_t* kAppDataIniW = L"\\opencc-pro.ini";
+constexpr const char* kLogFileName = "\\opencc-pro.log";
+#ifndef OPENCC_BUNDLED_DICT_LABEL_TW
+#define OPENCC_BUNDLED_DICT_LABEL_TW L"使用內建詞庫 b53112d (2026/12/31)"
+#endif
+#ifndef OPENCC_BUNDLED_DICT_LABEL_CN
+#define OPENCC_BUNDLED_DICT_LABEL_CN L"使用内置词库 b53112d (2026/12/31)"
+#endif
+#ifndef OPENCC_BUNDLED_DICT_LABEL_EN
+#define OPENCC_BUNDLED_DICT_LABEL_EN L"Bundled dicts b53112d (2026/12/31)"
+#endif
+#else
+constexpr const wchar_t* kAppNameW = L"OpenCC Plus";
 constexpr const wchar_t* kGitHubUrl = L"https://github.com/skyuns/OpenCC-Plus";
+constexpr const char* kIniFileName = "\\opencc-plus.ini";
+constexpr const char* kIniProbeName = "\\.opencc_plus_write_test.tmp";
+constexpr const wchar_t* kAppDataDirW = L"\\OpenCC-Plus";
+constexpr const wchar_t* kAppDataIniW = L"\\opencc-plus.ini";
+constexpr const char* kLogFileName = "\\opencc-plus.log";
+#endif
 constexpr int IDI_APPICON = 101;
 constexpr size_t kLiveConvertMaxChars = 200 * 1024;
 constexpr size_t kTextPasteMaxBytes = 256 * 1024 * 1024;
@@ -233,14 +267,22 @@ const UiStrings kStrZhTw = {
     L"UTF-8 (無 BOM)", L"UTF-8 (BOM)", L"預覽（部分內容）", L"預覽（無法開啟檔案）", L"(無法以此編碼解碼預覽)",
     L"開始轉換", L"取消", L"開啟輸出資料夾",
     L"已自動列出同目錄文字檔；可用 Ctrl/Shift 多選或拖放加入檔案（輸出自動加後綴，不覆蓋原檔）。",
+#ifdef OPENCC_EDITION_PRO
+    L"※ 未偵測到外部詞庫，使用內建詞庫。",
+#else
     L"※ 找不到 share/opencc/ 詞庫資料夾，請將 opencc-plus.exe 放進官方 OpenCC 的 bin/ 資料夾內。",
+#endif
     L"請先選取或拖放要轉換的檔案。", L"正在載入詞庫...", L"正在取消...",
     L"原文輸入", L"轉換結果", L"貼上", L"複製", L"已複製", L"清空", L"⇄ 交換",
     L"即時轉換", L"立即轉換", L"顯示差異 (Diff)", L"檢視分詞 (/)", L"候選字",
     L"請貼上或輸入文字。", L"已清空。",
     L"文字超過 200 KB，已暫停即時轉換；請按「立即轉換」或改用「檔案轉換」分頁。", L"載入失敗：",
     {L"簡體 (s)", L"繁體 (t)", L"台灣 (tw)", L"香港 (hk)", L"日本 (jp)", L"小篆 (seal)"},
+#ifdef OPENCC_EDITION_PRO
+    OPENCC_BUNDLED_DICT_LABEL_TW, L"詞庫: ", L"詞庫: OpenCC ",
+#else
     L"未偵測到 OpenCC 詞庫", L"詞庫: ", L"詞庫: OpenCC ",
+#endif
     L"進階設定（僅套用 GUI，CLI 不讀取）",
     L"啟用擴充字（豆腐字風險字典，僅繁轉簡）",
     L"CJK 相容漢字正規化", L"依 JSON 預設", L"強制開啟", L"強制關閉",
@@ -254,10 +296,29 @@ const UiStrings kStrZhTw = {
     L"啟動時開啟頁面",
     L"上次（預設）", L"檔案轉換", L"文字轉換",
     L"可轉換副檔名（逗號分隔，免加點）：",
+#ifdef OPENCC_EDITION_PRO
+    L"寫入紀錄檔 (opencc-pro.log)",
+#else
     L"寫入紀錄檔 (opencc-plus.log)",
+#endif
     L"恢復預設", L"儲存", L"取消",
     L"副檔名警告",
     L"偵測到可能為二進位或可執行檔的副檔名：\r\n%ls\r\n轉換這類檔案可能會損壞檔案內容。確定仍要儲存嗎？",
+#ifdef OPENCC_EDITION_PRO
+    L"關於 OpenCC Pro",
+    L"• 相容官方 OpenCC 1.1.x 以上（支援 .ocd2 與舊版 .utf8 結巴詞庫）。\r\n"
+    L"• 帶參數啟動走純 CLI 模式（不讀取 opencc-pro.ini）；雙擊直接開啟圖形介面。\r\n"
+    L"• 標示 * 的藍色模式為內建額外 Jieba 組合（官方未提供對應 JSON）。\r\n"
+    L"• 顯示小篆（seal）字元需安裝 Unicode 18.0 小篆字型（如 Sealie）。\r\n"
+    L"• 檔案轉換：輸出自動加 _模式 後綴，不覆寫原檔。\r\n"
+    L"• 文字轉換：即時轉換、顯示差異 (Diff)、檢視分詞 (/)、候選字上限皆為 200 KB；\r\n"
+    L"   單純轉換文字上限為 256 MB（選項停用，並採用虛擬捲軸模式）。\r\n"
+    L"\r\n"
+    L"分工說明：\r\n"
+    L"• 本程式以 Antigravity 生成的 OpenCC-Plus 為基礎。\r\n"
+    L"• 內建詞庫打包、圖示微調與編譯：由 Muse 完成。",
+    L"詳細說明：", L"作者：skyuns｜授權：Apache-2.0 License（內含 miniz、cppjieba，MIT License）\r\n詞庫：內建 OpenCC 詞庫，外部詞庫優先", L"關閉"};
+#else
     L"關於 OpenCC Plus",
     L"• 相容官方 OpenCC 1.1.x 以上（支援 .ocd2 與舊版 .utf8 結巴詞庫）。\r\n"
     L"• 帶參數啟動走純 CLI 模式（不讀取 opencc-plus.ini）；雙擊直接開啟圖形介面。\r\n"
@@ -271,6 +332,7 @@ const UiStrings kStrZhTw = {
     L"• 方案計畫：由 Muse 草擬。\r\n"
     L"• 邏輯程式碼、圖示、編譯與說明文件：100% Antigravity 自主生成。",
     L"詳細說明：", L"作者：skyuns｜授權：Apache-2.0 License（內含 miniz，MIT License）\r\n詞庫：未包含詞庫，須配合 BYVoid/OpenCC 詞庫", L"關閉"};
+#endif
 
 const UiStrings kStrZhCn = {
     L"文件转换", L"文字转换", L"设置", L"语言",
@@ -282,14 +344,22 @@ const UiStrings kStrZhCn = {
     L"UTF-8 (无 BOM)", L"UTF-8 (BOM)", L"预览（部分内容）", L"预览（无法打开文件）", L"(无法以此编码解码预览)",
     L"开始转换", L"取消", L"打开输出文件夹",
     L"已自动列出同目录文本文件；可用 Ctrl/Shift 多选或拖放添加文件（输出自动加后缀，不覆盖原文件）。",
+#ifdef OPENCC_EDITION_PRO
+    L"※ 未检测到外部词库，使用内置词库。",
+#else
     L"※ 找不到 share/opencc/ 词库文件夹，请将 opencc-plus.exe 放进官方 OpenCC 的 bin/ 文件夹内。",
+#endif
     L"请先选择或拖放要转换的文件。", L"正在加载词库...", L"正在取消...",
     L"原文输入", L"转换结果", L"粘贴", L"复制", L"已复制", L"清空", L"⇄ 交换",
     L"实时转换", L"立即转换", L"显示差异 (Diff)", L"查看分词 (/)", L"候选字",
     L"请粘贴或输入文字。", L"已清空。",
     L"文字超过 200 KB，已暂停实时转换；请点击“立即转换”或改用“文件转换”标签。", L"加载失败：",
     {L"简体 (s)", L"繁体 (t)", L"台湾 (tw)", L"香港 (hk)", L"日本 (jp)", L"小篆 (seal)"},
+#ifdef OPENCC_EDITION_PRO
+    OPENCC_BUNDLED_DICT_LABEL_CN, L"词库: ", L"词库: OpenCC ",
+#else
     L"未检测到 OpenCC 词库", L"词库: ", L"词库: OpenCC ",
+#endif
     L"高级设置（仅应用 GUI，CLI 不读取）",
     L"启用扩充字（豆腐字风险字典，仅繁转简）",
     L"CJK 兼容汉字正规化", L"依 JSON 默认", L"强制开启", L"强制关闭",
@@ -303,10 +373,29 @@ const UiStrings kStrZhCn = {
     L"启动时打开页面",
     L"上次（默认）", L"文件转换", L"文字转换",
     L"可转换扩展名（逗号分隔，免加点）：",
+#ifdef OPENCC_EDITION_PRO
+    L"写入记录文件 (opencc-pro.log)",
+#else
     L"写入记录文件 (opencc-plus.log)",
+#endif
     L"恢复默认", L"保存", L"取消",
     L"扩展名警告",
     L"检测到可能为二进制或可执行文件的扩展名：\r\n%ls\r\n转换这类文件可能会损坏文件内容。确定仍要保存吗？",
+#ifdef OPENCC_EDITION_PRO
+    L"关于 OpenCC Pro",
+    L"• 兼容官方 OpenCC 1.1.x 以上（支持 .ocd2 与旧版 .utf8 结巴词库）。\r\n"
+    L"• 带参数启动走纯 CLI 模式（不读取 opencc-pro.ini）；双击直接打开图形界面。\r\n"
+    L"• 标示 * 的蓝色模式为内置额外 Jieba 组合（官方未提供对应 JSON）。\r\n"
+    L"• 显示小篆（seal）字符需安装 Unicode 18.0 小篆字体（如 Sealie）。\r\n"
+    L"• 文件转换：输出自动加 _模式 后缀，不覆盖原文件。\r\n"
+    L"• 文字转换：实时转换、显示差异 (Diff)、查看分词 (/)、候选字上限均为 200 KB；\r\n"
+    L"   单纯转换文字上限为 256 MB（选项停用，并采用虚拟滚动条模式）。\r\n"
+    L"\r\n"
+    L"分工说明：\r\n"
+    L"• 本程序以 Antigravity 生成的 OpenCC-Plus 为基础。\r\n"
+    L"• 内置词库打包、图标微调与编译：由 Muse 完成。",
+    L"详细说明：", L"作者：skyuns｜许可：Apache-2.0 License（内含 miniz、cppjieba，MIT License）\r\n词库：内置 OpenCC 词库，外部词库优先", L"关闭"};
+#else
     L"关于 OpenCC Plus",
     L"• 兼容官方 OpenCC 1.1.x 以上（支持 .ocd2 与旧版 .utf8 结巴词库）。\r\n"
     L"• 带参数启动走纯 CLI 模式（不读取 opencc-plus.ini）；双击直接打开图形界面。\r\n"
@@ -320,6 +409,7 @@ const UiStrings kStrZhCn = {
     L"• 方案计划：由 Muse 草拟。\r\n"
     L"• 逻辑代码、图标、编译与说明文档：100% Antigravity 自主生成。",
     L"详细说明：", L"作者：skyuns｜许可：Apache-2.0 License（内含 miniz，MIT License）\r\n词库：未包含词库，须配合 BYVoid/OpenCC 词库", L"关闭"};
+#endif
 
 const UiStrings kStrEn = {
     L"File Convert", L"Text Convert", L"Settings", L"Lang",
@@ -331,14 +421,22 @@ const UiStrings kStrEn = {
     L"UTF-8 (no BOM)", L"UTF-8 (BOM)", L"Preview (Excerpt)", L"Preview (Cannot Open File)", L"(Cannot decode preview)",
     L"Start Convert", L"Cancel", L"Open Output Dir",
     L"Same-folder text files auto-listed. Use Ctrl/Shift to multi-select or drag & drop (adds suffix, never overwrites).",
+#ifdef OPENCC_EDITION_PRO
+    L"※ No external dictionaries found; using bundled dictionaries.",
+#else
     L"※ share/opencc/ not found. Place opencc-plus.exe inside official OpenCC bin/ directory.",
+#endif
     L"Select or drop files to convert first.", L"Loading dictionaries...", L"Cancelling...",
     L"Input Text", L"Output", L"Paste", L"Copy", L"Copied", L"Clear", L"⇄ Swap",
     L"Live Convert", L"Convert Now", L"Show Diff", L"Segments (/)", L"Candidates",
     L"Paste or type text to convert.", L"Cleared.",
     L"Text exceeds 200 KB; live convert paused. Click Convert Now or use File Convert.", L"Load failed: ",
     {L"Simplified (s)", L"Traditional (t)", L"Taiwan (tw)", L"Hong Kong (hk)", L"Japanese (jp)", L"Small Seal (seal)"},
+#ifdef OPENCC_EDITION_PRO
+    OPENCC_BUNDLED_DICT_LABEL_EN, L"Dict: ", L"Dict: OpenCC ",
+#else
     L"OpenCC data not found", L"Dict: ", L"Dict: OpenCC ",
+#endif
     L"Advanced Settings (GUI only; CLI ignores .ini)",
     L"Enable extended chars (tofu-risk, T→S only)",
     L"CJK Compatibility Normalization", L"Follow JSON", L"Force On", L"Force Off",
@@ -352,10 +450,31 @@ const UiStrings kStrEn = {
     L"Startup tab",
     L"Last used (Default)", L"File Convert", L"Text Convert",
     L"Allowed extensions (comma-separated, no dot):",
+#ifdef OPENCC_EDITION_PRO
+    L"Write conversion log (opencc-pro.log)",
+#else
     L"Write conversion log (opencc-plus.log)",
+#endif
     L"Reset Defaults", L"Save", L"Cancel",
     L"Extension Warning",
     L"Detected binary/executable extensions:\r\n%ls\r\nConverting these may corrupt files. Save anyway?",
+#ifdef OPENCC_EDITION_PRO
+    L"About OpenCC Pro",
+    L"• Compatible with official OpenCC 1.1.x+ (supports .ocd2 & legacy .utf8\r\n"
+    L"   Jieba dicts).\r\n"
+    L"• CLI mode when launched with args (never reads opencc-pro.ini); GUI on\r\n"
+    L"   double-click.\r\n"
+    L"• Blue * modes are built-in extra Jieba combos not shipped in official JSON.\r\n"
+    L"• Small Seal (seal) display requires a Unicode 18.0 Seal font (e.g. Sealie).\r\n"
+    L"• File Convert: adds _mode suffix automatically without overwriting.\r\n"
+    L"• Text Convert: Live, Diff, Segments (/), and Candidates are all capped\r\n"
+    L"   at 200 KB; plain text convert supports up to 256 MB (virtual scroll).\r\n"
+    L"\r\n"
+    L"Credits:\r\n"
+    L"• Based on OpenCC-Plus, generated by Antigravity.\r\n"
+    L"• Bundled dictionaries, icon tweak & build: by Muse.",
+    L"Docs: ", L"Author: skyuns | License: Apache-2.0 (includes miniz, cppjieba, MIT License)\r\nDicts: Bundled; external dicts take priority", L"Close"};
+#else
     L"About OpenCC Plus",
     L"• Compatible with official OpenCC 1.1.x+ (supports .ocd2 & legacy .utf8\r\n"
     L"   Jieba dicts).\r\n"
@@ -371,6 +490,7 @@ const UiStrings kStrEn = {
     L"• Design proposal drafted by Muse.\r\n"
     L"• Code, icon, builds & docs: 100% generated by Antigravity.",
     L"Docs: ", L"Author: skyuns | License: Apache-2.0 (includes miniz, MIT License)\r\nDicts: Not bundled; requires BYVoid/OpenCC dictionaries", L"Close"};
+#endif
 
 const UiStrings& Tr(UiLang lang) {
   switch (lang) {
@@ -767,7 +887,7 @@ std::string GetIniPath() {
   static std::string s_cachedIniPath;
   if (!s_cachedIniPath.empty()) return s_cachedIniPath;
 
-  std::string primary = g_app->exeDir + "\\opencc-plus.ini";
+  std::string primary = g_app->exeDir + kIniFileName;
   std::wstring primaryW = Utf8ToWide(primary);
   DWORD attrs = GetFileAttributesW(primaryW.c_str());
   bool writable = false;
@@ -779,7 +899,7 @@ std::string GetIniPath() {
       writable = true;
     }
   } else {
-    std::wstring probeW = Utf8ToWide(g_app->exeDir + "\\.opencc_plus_write_test.tmp");
+    std::wstring probeW = Utf8ToWide(g_app->exeDir + kIniProbeName);
     HANDLE h = CreateFileW(probeW.c_str(), GENERIC_WRITE, 0, nullptr,
                            CREATE_NEW, FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
     if (h != INVALID_HANDLE_VALUE) {
@@ -787,7 +907,6 @@ std::string GetIniPath() {
       writable = true;
     }
   }
-
   if (writable) {
     s_cachedIniPath = primary;
     return s_cachedIniPath;
@@ -795,9 +914,9 @@ std::string GetIniPath() {
 
   wchar_t appData[MAX_PATH] = {};
   if (GetEnvironmentVariableW(L"APPDATA", appData, MAX_PATH) > 0) {
-    std::wstring dir = std::wstring(appData) + L"\\OpenCC-Plus";
+    std::wstring dir = std::wstring(appData) + kAppDataDirW;
     CreateDirectoryW(dir.c_str(), nullptr);
-    s_cachedIniPath = WideToUtf8(dir + L"\\opencc-plus.ini");
+    s_cachedIniPath = WideToUtf8(dir + kAppDataIniW);
     return s_cachedIniPath;
   }
 
@@ -936,7 +1055,7 @@ void AppendLogIfEnabled(const std::string& line) {
   std::string iniPath = GetIniPath();
   size_t sep = iniPath.find_last_of("\\/");
   std::string dir = (sep != std::string::npos) ? iniPath.substr(0, sep) : g_app->exeDir;
-  std::string path = dir + "\\opencc-plus.log";
+  std::string path = dir + kLogFileName;
 
   std::vector<std::string> lines;
   if (FILE* rf = OpenFileUtf8(path, "rb")) {
@@ -1140,6 +1259,27 @@ void ScanConfigs() {
     }
   }
 
+#ifdef OPENCC_EDITION_PRO
+  if (auto* ez = EmbeddedZip()) {
+    for (const auto& name : ez->ListNames()) {
+      if (name.size() > 5 && name.compare(name.size() - 5, 5, ".json") == 0) {
+        std::string id = name.substr(0, name.size() - 5);
+        if (seenIds.insert(id).second) {
+          ConfigItem ci;
+          ci.id = id;
+          ci.fileOrBase = name;
+          ci.display = Utf8ToWide(id);
+          ci.isVirtual = false;
+          g_app->configs.push_back(std::move(ci));
+        }
+      }
+    }
+    g_app->hasShareDir = true;
+    if (ez->Exists("jieba_dict/jieba_merged.ocd2") || ez->Exists("jieba_dict/jieba.dict.utf8")) {
+      g_app->hasJiebaDict = true;
+    }
+  }
+#endif
   if (g_app->hasJiebaDict) {
     const char* extraBase[] = {"t2s", "tw2s", "hk2s"};
     for (const char* base : extraBase) {
@@ -2241,6 +2381,12 @@ void HighlightDiff(HWND hIn, HWND hOut, const std::wstring& a, const std::wstrin
 
 ConfigOptions BuildConfigOptionsFromSettings(const GuiSettings& st) {
   ConfigOptions opts;
+#ifdef OPENCC_EDITION_PRO
+  if (auto* ez = EmbeddedZip()) {
+    opts.resourceZip = ez;
+    opts.resourceZipFallback = true;
+  }
+#endif
   opts.includeTofuRiskDictionaries = st.includeTofu;
   opts.normOverride = st.normOverride;
   opts.segOverride = st.segOverride;
@@ -2887,7 +3033,7 @@ bool TryPastePlainTextChecked(HWND hEdit, HWND hOwner) {
                L"貼上後總大小約 %.1f MB，超過文字轉換上限（256 MB）。\r\n"
                L"請改用「檔案轉換」分頁，以檔案方式進行轉換。", mb);
     }
-    MessageBoxW(hOwner, msg, L"OpenCC Plus", MB_OK | MB_ICONINFORMATION);
+    MessageBoxW(hOwner, msg, kAppNameW, MB_OK | MB_ICONINFORMATION);
   };
 
   if (!OpenClipboard(hOwner)) return false;
@@ -4419,7 +4565,7 @@ LRESULT CALLBACK HelpWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       SetBkMode(hdc, TRANSPARENT);
       SetTextColor(hdc, th.accent);
       HGDIOBJ oldF = SelectObject(hdc, g_app->fontTitle);
-      std::wstring head = std::wstring(L"OpenCC Plus v") + kAppVerW;
+      std::wstring head = std::wstring(kAppNameW) + L" v" + kAppVerW;
       RECT tr{S(20) + 56, S(14), rc.right - S(20), S(60)};
       DrawTextW(hdc, head.c_str(), -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
       SelectObject(hdc, oldF);
@@ -4497,7 +4643,7 @@ void ShowHelpDialog() {
   SendMessageW(hTxt, WM_SETFONT, reinterpret_cast<WPARAM>(g_app->fontUi), TRUE);
 
   std::wstring linkHtml = std::wstring(s.helpMore) +
-                          L"<a href=\"https://github.com/skyuns/OpenCC-Plus\">https://github.com/skyuns/OpenCC-Plus</a>";
+                          std::wstring(L"<a href=\"") + kGitHubUrl + L"\">" + kGitHubUrl + L"</a>";
   HWND hLink = CreateWindowExW(0, WC_LINK, linkHtml.c_str(),
                                WS_CHILD | WS_VISIBLE, S(20), S(386), S(550), S(26), dlg,
                                reinterpret_cast<HMENU>(ID_HELP_GITHUB), g_app->hInst, nullptr);
@@ -4680,9 +4826,10 @@ void CreateMainControls(HWND hwnd) {
   g_app->hLblTextStatus = mk(L"STATIC", L"", 0, 0, ID_LBL_TEXT_STATUS, g_app->fontSmall);
 
   // Footer
-  std::wstring verLbl = std::wstring(L"OpenCC Plus v") + kAppVerW + L" ｜ Apache-2.0";
+  std::wstring verLbl = std::wstring(kAppNameW) + L" v" + kAppVerW + L" ｜ Apache-2.0";
   g_app->hLblVerLeft = mk(L"STATIC", verLbl.c_str(), 0, 0, ID_LBL_VER_LEFT, g_app->fontSmall);
-  g_app->hLinkGithub = mk(WC_LINK, L"<a href=\"https://github.com/skyuns/OpenCC-Plus\">GitHub</a>",
+  std::wstring ghLink = std::wstring(L"<a href=\"") + kGitHubUrl + L"\">GitHub</a>";
+  g_app->hLinkGithub = mk(WC_LINK, ghLink.c_str(),
                           0, 0, ID_LINK_GITHUB, g_app->fontSmall);
   g_app->hLblOpenccVer = mk(L"STATIC", g_app->openccVersionLabel.c_str(), SS_RIGHT, 0, ID_LBL_OPENCC_VER, g_app->fontSmall);
 
@@ -4751,7 +4898,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       SetTextColor(hdc, th.accent);
       HGDIOBJ oldFont = SelectObject(hdc, g_app->fontTitle);
       RECT tr{m + icoSz + S(10), S(12), m + S(200), S(48)};
-      DrawTextW(hdc, L"OpenCC Plus", -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+      DrawTextW(hdc, kAppNameW, -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
       SelectObject(hdc, oldFont);
 
       // Card behind Mode Bar (extra bottom padding for Seal font hint)
@@ -5413,7 +5560,7 @@ int RunGuiApp(HINSTANCE hInstance) {
   int winW = S(1140), winH = S(760);
   int sx = (GetSystemMetrics(SM_CXSCREEN) - winW) / 2;
   int sy = (GetSystemMetrics(SM_CYSCREEN) - winH) / 2;
-  std::wstring title = std::wstring(L"OpenCC Plus v") + kAppVerW;
+  std::wstring title = std::wstring(kAppNameW) + L" v" + kAppVerW;
   HWND hwnd = CreateWindowExW(0, wc.lpszClassName, title.c_str(),
                               WS_OVERLAPPEDWINDOW, sx, sy, winW, winH,
                               nullptr, nullptr, hInstance, nullptr);

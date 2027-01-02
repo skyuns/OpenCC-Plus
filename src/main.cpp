@@ -13,6 +13,9 @@
 #include "rapidjson/stringbuffer.h"
 #include "rapidjson/writer.h"
 #include "resource_zip.hpp"
+#ifdef OPENCC_EDITION_PRO
+#include "embedded_zip.hpp"
+#endif
 #include "stream_engine.hpp"
 
 #ifdef _WIN32
@@ -21,7 +24,26 @@
 
 namespace {
 
-constexpr const char* kAppVersion = "0.0.6.3";
+#ifndef OPENCC_APP_VERSION
+#define OPENCC_APP_VERSION "0.0.6.3"
+#endif
+constexpr const char* kAppVersion = OPENCC_APP_VERSION;
+
+#ifdef OPENCC_EDITION_PRO
+constexpr const char* kAppDisplayName = "OpenCC Pro";
+constexpr const char* kAppExeName = "opencc-pro";
+constexpr const char* kAppTag = "[Pro]";
+constexpr const char* kAppLicenseLine = "Author: skyuns | License: Apache-2.0 (includes miniz, cppjieba, MIT License)";
+constexpr const char* kAppProjectUrl = "https://github.com/skyuns/OpenCC-Pro";
+constexpr const char* kAppConfigHint = "Common built-in config names (bundled dictionaries):";
+#else
+constexpr const char* kAppDisplayName = "OpenCC Plus";
+constexpr const char* kAppExeName = "opencc-plus";
+constexpr const char* kAppTag = "[Plus]";
+constexpr const char* kAppLicenseLine = "Author: skyuns | License: Apache-2.0 (includes miniz, MIT License)";
+constexpr const char* kAppProjectUrl = "https://github.com/skyuns/OpenCC-Plus";
+constexpr const char* kAppConfigHint = "Common built-in config names (requires OpenCC dictionaries):";
+#endif
 
 enum class OutputMode { Convert, Segmentation, Inspect, Ambiguities };
 
@@ -40,15 +62,15 @@ bool ParseStrictUInt(const std::string& s, size_t minVal, size_t maxVal, size_t&
 }
 
 void PrintUsage(const char* prog, std::ostream& os = std::cout) {
-  std::string progName = prog ? prog : "opencc-plus";
+  std::string progName = prog ? prog : kAppExeName;
   size_t slashPos = progName.find_last_of("/\\");
   if (slashPos != std::string::npos) {
     progName = progName.substr(slashPos + 1);
   }
   os
-      << "\nOpenCC Plus v" << kAppVersion << "\n"
-      << "Author: skyuns | License: Apache-2.0 (includes miniz, MIT License)\n"
-      << "Project: https://github.com/skyuns/OpenCC-Plus\n"
+      << "\n" << kAppDisplayName << " v" << kAppVersion << "\n"
+      << kAppLicenseLine << "\n"
+      << "Project: " << kAppProjectUrl << "\n"
       << "Usage: " << progName << " [options]\n"
       << "  -c, --config <file>                  Config file (e.g. tw2s.json, or any *_jieba virtual variant or custom .json)\n"
       << "  -i, --input <file>                   Input file (default: stdin)\n"
@@ -63,15 +85,15 @@ void PrintUsage(const char* prog, std::ostream& os = std::cout) {
       << "  --noflush <0|1>                      Accepted for official CLI compatibility\n"
       << "  --resource-zip <file>                Load configs and dicts from ZIP (STORED/DEFLATE)\n"
       << "  --, --ignore_rest                    Stop parsing remaining arguments\n"
-      << "  --from-encoding, --encoding <enc>    [Plus] utf8|auto|utf16le|utf16be|big5|gbk|gb18030|shift_jis|euc-jp|iso-2022-jp\n"
-      << "  --to-encoding <enc>                  [Plus] same|utf8|utf16le|utf16be|big5|gbk|gb18030|shift_jis|euc-jp|iso-2022-jp\n"
-      << "  -t, --threads <N> (or -j <N>)        [Plus] Worker threads, 0=auto or 1..256 (default: auto)\n"
-      << "  --chunk-kb <KB>                      [Plus] Target chunk size in KB, 64..2048 (default: 512)\n"
-      << "  --measure                            [Plus] Print load/convert timing to stderr\n"
+      << "  --from-encoding, --encoding <enc>    " << kAppTag << " utf8|auto|utf16le|utf16be|big5|gbk|gb18030|shift_jis|euc-jp|iso-2022-jp\n"
+      << "  --to-encoding <enc>                  " << kAppTag << " same|utf8|utf16le|utf16be|big5|gbk|gb18030|shift_jis|euc-jp|iso-2022-jp\n"
+      << "  -t, --threads <N> (or -j <N>)        " << kAppTag << " Worker threads, 0=auto or 1..256 (default: auto)\n"
+      << "  --chunk-kb <KB>                      " << kAppTag << " Target chunk size in KB, 64..2048 (default: 512)\n"
+      << "  --measure                            " << kAppTag << " Print load/convert timing to stderr\n"
       << "  --version                            Display version information and exit\n"
       << "  -h, --help                           Show this help message\n"
       << "\n"
-      << "Common built-in config names (requires OpenCC dictionaries):\n"
+      << kAppConfigHint << "\n"
       << "  s2t, t2s, s2tw, tw2s, s2hk, hk2s, s2twp, tw2sp, t2tw, tw2t, t2hk, hk2t, t2jp, jp2t,\n"
       << "  s2t_jieba, s2tw_jieba, s2twp_jieba, tw2s_jieba, tw2sp_jieba, s2hk_jieba, hk2s_jieba\n"
       << "Press Enter to return to the command prompt.\n";
@@ -409,14 +431,14 @@ int main(int argc, char* argv[]) {
     } else if (arg == "--measure") {
       measure = true;
     } else if (arg == "--version") {
-      std::cout << "OpenCC Plus " << kAppVersion << "\n";
+      std::cout << kAppDisplayName << " " << kAppVersion << "\n";
       return 0;
     } else if (arg == "-h" || arg == "--help") {
-      PrintUsage(args.empty() ? "opencc-plus" : args[0].c_str(), std::cout);
+      PrintUsage(args.empty() ? kAppExeName : args[0].c_str(), std::cout);
       return 0;
     } else {
       std::cerr << "Unknown or incomplete argument: " << arg << "\n";
-      PrintUsage(args.empty() ? "opencc-plus" : args[0].c_str(), std::cerr);
+      PrintUsage(args.empty() ? kAppExeName : args[0].c_str(), std::cerr);
       return 1;
     }
   }
@@ -438,6 +460,12 @@ int main(int argc, char* argv[]) {
       resourceZip = opencc_plus::ResourceZip::OpenFromFile(resourceZipPath);
       cfgOpts.resourceZip = resourceZip.get();
     }
+#ifdef OPENCC_EDITION_PRO
+    else if (auto* ez = opencc_plus::EmbeddedZip()) {
+      cfgOpts.resourceZip = ez;
+      cfgOpts.resourceZipFallback = true;
+    }
+#endif
 
     std::vector<std::string> searchDirs = extraPaths;
     std::string exeDir = opencc_plus::GetExeDirUtf8();
@@ -660,7 +688,7 @@ int main(int argc, char* argv[]) {
       std::fprintf(stderr, "load=%.1fms convert=%.1fms total=%.1fms\n", loadMs, convTotalMs, totalMs);
     }
   } catch (const std::exception& e) {
-    std::cerr << "opencc-plus error: " << e.what() << "\n";
+    std::cerr << kAppExeName << " error: " << e.what() << "\n";
     return 1;
   }
 
