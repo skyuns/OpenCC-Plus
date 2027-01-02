@@ -22,7 +22,10 @@ jobs:
       - name: Fetch OpenCC deps (rapidjson & marisa)
         run: |
           set -euo pipefail
-          git clone --depth 1 https://github.com/BYVoid/OpenCC.git /tmp/opencc-deps
+          git init /tmp/opencc-deps
+          git -C /tmp/opencc-deps remote add origin https://github.com/BYVoid/OpenCC.git
+          git -C /tmp/opencc-deps fetch --depth 1 origin b53112dee0e07230b1b8d1bc43d3ed6ce0aa7962
+          git -C /tmp/opencc-deps checkout --detach FETCH_HEAD
 
       - name: Build static libmarisa.a (Win64)
         run: |

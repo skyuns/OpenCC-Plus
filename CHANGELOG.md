@@ -1,8 +1,13 @@
 # OpenCC Plus 更新紀錄
 
-> 方案計畫由 **Muse** 草擬；邏輯程式碼、圖示、編譯與說明文件 **100% 由 Antigravity 自主生成**。
+> 方案計畫由 **Muse** 草擬；主要程式碼、圖示、編譯與說明文件由 **Antigravity** 生成，部分調整由 **Muse** 協助。
 
 ---
+
+## v0.0.7.0（2027-01-02）
+- 效能躍進：`FastJieba` 邊解碼邊切句與 `BmpEntry` 合併、`FastDict` 合併 16-byte `BmpEntry` 及 Jieba 短詞快路徑（16T `x4.txt` `tw2s` `1.53 → 1.46 s`、`tw2sp_jieba` `4.15 → 3.06 s`，**-26%**）。
+- 穩定性強化：`ThreadPool` 例外捕捉、64-bit RAII 讀檔 helper、`std::from_chars` 解析、ZIP 128 MiB 上限／`..` 防護與 `main` CI 固定上游 commit。
+- 架構與文件：新增 `#ifdef OPENCC_EDITION_PRO` 共用核心介面（Plus 預設行為不變），並說明 CLI 全核心／GUI 保留 2 核設計。
 
 ## v0.0.6.2（2027-01-01）
 - 新增 8 KiB BMP 候選字元 bitmap 跳字，非候選字元整段略過，提升轉換速度（實機單執行緒 t2s 約 155.5 → 266.6 MB/s、tw2sp 約 65.5 → 84.8 MB/s；繁轉簡高命中語料不變慢）。

@@ -11,6 +11,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Set timezone to Taipei (UTC+8)
+        shell: pwsh
+        run: tzutil /s "Taipei Standard Time"
+
       - name: Setup MSVC x64 developer command prompt
         uses: ilammy/msvc-dev-cmd@v1
         with:
@@ -19,7 +23,11 @@ jobs:
       - name: Fetch OpenCC deps (rapidjson & marisa)
         shell: pwsh
         run: |
-          git clone --depth 1 https://github.com/BYVoid/OpenCC.git "$env:RUNNER_TEMP\opencc-deps"
+          $repo = "$env:RUNNER_TEMP\opencc-deps"
+          git init "$repo"
+          git -C "$repo" remote add origin https://github.com/BYVoid/OpenCC.git
+          git -C "$repo" fetch --depth 1 origin b53112dee0e07230b1b8d1bc43d3ed6ce0aa7962
+          git -C "$repo" checkout --detach FETCH_HEAD
 
       - name: Build static marisa.lib (MSVC x64 /MD)
         shell: pwsh
@@ -76,6 +84,17 @@ jobs:
           $hash = (Get-FileHash -Algorithm SHA256 opencc-plus.exe).Hash.ToLower()
           Write-Host "SHA256: $hash"
           "$hash  opencc-plus.exe" | Out-File -Encoding ascii opencc-plus.exe.sha256
+
+      - name: Shift timestamps to Taipei time for artifact zip
+        shell: pwsh
+        run: |
+          # upload-artifact 的 zip 以 UTC 寫入 DOS 時間，解壓顯示差 8 小時；
+          # 先把檔案時間 +8 小時，解壓後即為台北時間（未來若改用 Compress-Archive 請移除此步）
+          foreach ($f in @("opencc-plus.exe", "opencc-plus.exe.sha256")) {
+            $item = Get-Item $f
+            $item.LastWriteTime = $item.LastWriteTime.AddHours(8)
+            Get-Item $f
+          }
 
       - name: Upload OpenCC-Plus MSVC artifact
         uses: actions/upload-artifact@v4

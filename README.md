@@ -2,7 +2,7 @@
 
 基於官方 [BYVoid/OpenCC](https://github.com/BYVoid/OpenCC) 詞庫與設定格式打造的高速多執行緒繁簡轉換工具（單一靜態執行檔 `opencc-plus.exe`，同時支援圖形介面與命令列）。
 
-> 方案計畫由 **Muse** 草擬；邏輯程式碼、圖示、編譯與說明文件 **100% 由 Antigravity 自主生成**。
+> 方案計畫由 **Muse** 草擬；主要程式碼、圖示、編譯與說明文件由 **Antigravity** 生成，部分調整由 **Muse** 協助。
 
 ---
 
@@ -57,7 +57,7 @@
 3. **雙擊啟動**：進入圖形介面（`檔案轉換` / `文字轉換`）。
    - **設定檔儲存位置**：預設寫入執行檔同目錄的 `opencc-plus.ini`（方便綠色攜帶）；若所在目錄無寫入權限（例如置於 `C:\Program Files\`），會自動改存至 `%APPDATA%\OpenCC-Plus\opencc-plus.ini`，避免設定因權限不足而靜默遺失。
    - **記憶上次設定**：GUI 會記住上次轉換模式與檔案清單排序方式。
-   - **紀錄檔**：`opencc-plus.log` 與 `opencc-plus.ini` 放在同一目錄（同樣遵循上述 `%APPDATA%` 備援），並自動只保留最後 **100 行**，避免無限增長。
+   - **紀錄檔**：`opencc-plus.log` 與 `opencc-plus.ini` 放在同一目錄（同樣遵循上述 `%APPDATA%` 備援），並自動只保留最後 **100 筆**，避免無限增長。
 4. **命令列啟動**：例如：
    ```bat
    opencc-plus.exe -c tw2sp_jieba.json -i input.txt -o output.txt
@@ -89,12 +89,14 @@
 | `--from-encoding`, `--encoding <enc>` | **Plus 額外** | 指定輸入編碼（預設自動偵測） |
 | `--to-encoding <enc>` | **Plus 額外** | 指定輸出編碼（預設同輸入編碼） |
 | `--measure` | **Plus 額外** | 於 `stderr` 輸出載入／轉換／總耗時 |
-| `-t`, `--threads <n>` (或 `-j <n>`) | **Plus 額外** | 指定執行緒數（`0`=自動 或 `1..256`，預設：全部核心 − 2；異常或超界值直接報錯 `exit 1`） |
+| `-t`, `--threads <n>` (或 `-j <n>`) | **Plus 額外** | 指定執行緒數（`0`=自動 或 `1..256`，預設：全部邏輯核心；異常或超界值直接報錯 `exit 1`） |
 | `--chunk-kb <kb>` | **Plus 額外** | 指定平行切塊大小（KB，`64..2048`，預設 `512`；異常或超界值直接報錯 `exit 1`，不套預設 `512`） |
+
+> **預設執行緒數設計**：**CLI** 預設使用全部邏輯核心（`hardware_concurrency()`，可透過 `-t <N>` 指定），以追求批次與測速吞吐量最大化；**GUI** 則預設採用 **`AutoMinus2`（核心數 − 2）**，保留 2 條執行緒給介面與系統維持操作流暢（亦可在設定視窗內切換為「單執行緒」或「全部核心」）。
 
 > **小篆（`seal`）顯示提醒**：`t2seal` / `s2seal` 使用 Unicode 18.0 小篆區塊（`U+3D000–U+3FC3F`），需另行安裝支援該區塊的字型（例如開源的 [Sealie](https://github.com/iebb/sealie)）。一般將小篆畫在普通漢字碼位的字型無法正確顯示轉換結果。
 
-#### `--segmentation` 與 `--ambiguities` 實測範例（與官方 `v1.4.2.dev62` 輸出完全一致）
+#### `--segmentation` 與 `--ambiguities` 實測範例（與官方 `v1.4.2.dev67` 輸出完全一致）
 
 - **`--segmentation`（`tw2sp_jieba.json`）**
   ```bat
@@ -135,24 +137,32 @@
 | 模式 | 工具 / 版本 | 耗時（秒） | 平均（秒） | 相較官方加速 |
 |---|---|---|---:|---:|
 | `tw2s` | 官方 `opencc-v1.4.2.dev62`（1T） | 13.71 s / 13.57 s | **13.64 s** | 1.0× |
-| `tw2s` | **OpenCC Plus `0.0.6.2`**（16T） | 1.51 s / 1.55 s | **1.53 s** | **8.9×** |
+| `tw2s` | **OpenCC Plus `0.0.7.0`**（16T） | 1.46 s / 1.48 s | **1.47 s** | **9.3×** |
 | `tw2s` | **EmEditor OpenCC Plugin `0.0.8.2`**（16T） | 1.46 s | **1.46 s** | **9.3×** |
 | `tw2sp_jieba` | 官方 `opencc-v1.4.2.dev62`（1T） | 215.97 s / 210.65 s | **213.31 s** | 1.0× |
-| `tw2sp_jieba` | **OpenCC Plus `0.0.6.2`**（16T） | 4.11 s / 4.18 s | **4.15 s** | **51.5×** |
+| `tw2sp_jieba` | **OpenCC Plus `0.0.7.0`**（16T） | 3.09 s / 3.06 s | **3.08 s** | **69.4×** |
 | `tw2sp_jieba` | **EmEditor OpenCC Plugin `0.0.8.2`**（16T） | 2.39 s | **2.39 s** | **89.3×** |
 
 ---
 
-## 準確度驗證（6 MB 寫實語料，26 種官方 OpenCC Json 模式）
+## 準確度驗證
+
+### 1. 6 MB 寫實語料（26 種官方 OpenCC Json 模式）
 
 - **測試語料**：`realistic_6mb.txt`（6,293,336 bytes）
-- **對照基準**：`BYVoid/OpenCC` 官方 `opencc`（1T） vs `opencc-plus-linux`（4T）
+- **對照基準**：官方 `opencc-v1.4.2.dev67`（`b53112de`，1T） vs `opencc-plus.exe 0.0.7.0`（4T）
 - **結果統計**：**22/26 位元組完全一致（`EXACT`）**；其餘 **4 項**（`hk2sp.json` 1 行、`hk2sp_jieba.json` 1 行、`tw2sp.json` 2 行、`tw2sp_jieba.json` 2 行，位於 ~2.000 MB 與 ~5.994 MB）經單行驗證確認 **全數為官方 `opencc` 自身 `1 MB − 16 字` 切塊誤轉**，`opencc-plus` 整檔與單行及官方單行 **100% 一致（26/26 通過）**。
 
 **差異處範例（`hk2sp.json`，Line 11480，約 ~5.994 MB）**：
 - **原文**：`...計程車賓士滑鼠與網路軟體...`
 - **官方（整檔誤轉）**：`...计程车宾士滑鼠与网路软体...`（`滑鼠` 被切開漏轉）
 - **Plus（正確）**：`...计程车宾士鼠标与网路软体...`
+
+### 2. 60+MB 國語辭典語料（214,576 筆）
+
+- **測試語料**：教育部重編國語辭典修訂本、簡編本與成語典合併語料（214,576 筆，原 CSV 60.9 MB／簡體基準檔 63.8 MB UTF-8，簡體基準由官方 `dev67 tw2s` 產生）
+- **對照基準**：官方 `opencc-v1.4.2.dev67`（`b53112de`） vs `opencc-plus.exe 0.0.7.0`
+- **結果統計**：`t2s`、`tw2s`、`tw2sp`、`tw2sp_jieba`、`s2t`、`s2tw`、`s2twp`、`s2tw_jieba` **8/8 SHA-256 100% 一致**。
 
 ---
 
@@ -164,7 +174,7 @@
 
 ## 相容性與技術來源（Apache-2.0）
 
-### 官方 Windows 攜帶版相容性實測（`1.1.9`～`1.4.2.dev62`）
+### 官方 Windows 攜帶版相容性實測（`1.1.9`～`1.4.2.dev67`）
 
 直接以官方攜帶版 `share/opencc/` 內附之標準 `.json`、`.ocd2` 詞典（含 `STPhrases.ocd2`、`STCharacters.ocd2`、`TSPhrases.ocd2`、`TSCharacters.ocd2`、`TWPhrases.ocd2`、`HKVariants.ocd2` 等）與 `jieba_dict/` 進行載入與轉換測試：
 
@@ -178,7 +188,7 @@
 | `ver.1.4.0` | 23 | **23/23 OK**（0 fail） | 5 個 `.utf8` 詞典檔 |
 | `ver.1.4.1` | 23 | **23/23 OK**（0 fail） | 5 個 `.utf8` 詞典檔 |
 | `ver.1.4.2` | 23 | **23/23 OK**（0 fail） | 5 個 `.utf8` 詞典檔 |
-| `v1.4.2.dev62` | 26 | **26/26 通過**（6 MB 寫實語料對照基準） | `jieba_merged.ocd2`（含小篆 `t2seal`/`s2seal`） |
+| `v1.4.2.dev67` | 26 | **26/26 通過**（詳見上方準確度驗證） | `jieba_merged.ocd2`（含小篆 `t2seal`/`s2seal`） |
 
 > 註：不支援早期 OpenCC 1.0.x 的 `.ocd`（Darts-Clone）格式。
 
@@ -189,7 +199,7 @@
   - `.json` 設定管線（`normalization`、`segmentation`、`conversion_chain`、`group`、`inline`、`may_output_tofu`）語意與群組優先順序。
   - `fast_jieba` 演算法對齊 `BYVoid/OpenCC` 之 `JiebaSegmentation.cpp` + `cppjieba`（權重公式、`SPECIAL_SEPARATORS`、DAG+DP、Viterbi HMM），並相容新版 `jieba_merged.ocd2` 與舊版 `.utf8` 結巴詞典檔。
   - CLI 輸出規格：`--segmentation`、`--inspect`、`--ambiguities`（`def`／`lit`／`amb`／`end` JSONL）與 `--measured_result`。
-- **自行重新實作部分**：多執行緒智慧邊界切塊串流引擎、BMP 查找表 `FastDict`（含 SWAR ASCII 與 8 KiB BMP 候選位元圖跳過）、`fast_jieba` 零每句配置優化、多編碼自動偵測、以及 Win32 雙模式圖形介面。
+- **自行重新實作部分**：多執行緒智慧邊界切塊串流引擎、BMP 查找表 `FastDict`（合併緊湊 `BmpEntry` 降低快取未命中、含 SWAR ASCII 與 8 KiB BMP 候選位元圖跳過）、`fast_jieba` 零每句配置與短詞快路徑優化、多編碼自動偵測、Win32 雙模式圖形介面（含 **256 MB 虛擬捲軸大檔案文字轉換引擎**、有界 LCS 差異高亮／候選字互動，以及 DirectWrite 小篆預覽排版）。
 
 ---
 
@@ -210,4 +220,4 @@
 - **授權**：[Apache-2.0 License](LICENSE)（第三方授權：[miniz](src/third_party/miniz_LICENSE)／[cppjieba](src/third_party/cppjieba_LICENSE)／[rapidjson](src/third_party/rapidjson_LICENSE)／[marisa](src/third_party/marisa_LICENSE)）｜未包含詞庫，須配合 BYVoid/OpenCC 詞庫
 - **分工說明**：
   - 方案計畫：由 **Muse** 草擬。
-  - 邏輯程式碼、圖示、編譯與說明文件：**100% Antigravity 自主生成**。
+  - 主要程式碼、圖示、編譯與說明文件：**Antigravity** 生成（部分調整由 **Muse** 協助）。

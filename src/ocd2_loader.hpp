@@ -91,6 +91,15 @@ class FastDict final {
     uint32_t valLen = kInvalidLen;
   };
 
+  struct BmpEntry {
+    uint32_t offset = 0;
+    uint32_t len = kInvalidLen;
+    int32_t multiRoot = -1;
+    uint8_t dictIdx = kNoDict;
+    uint8_t multiRootMinDict = kNoDict;
+    uint8_t pad[2] = {};
+  };
+
   void BuildFromDictList(
       const std::vector<DictSource>& dicts,
       GroupPolicy policy,
@@ -98,9 +107,7 @@ class FastDict final {
   int32_t FindChild(const Node& node, uint32_t cp) const noexcept;
 
   std::string valueArena_;
-  std::vector<ValSpan> singleBmp_;
-  std::vector<int32_t> multiRootBmp_;
-  std::vector<uint8_t> multiRootMinDictBmp_;
+  std::vector<BmpEntry> bmp_;
   std::unordered_map<uint32_t, ValSpan> singleNonBmp_;
   std::unordered_map<uint32_t, int32_t> multiRootNonBmp_;
   std::unordered_map<std::string, std::vector<std::string>> multiValues_;

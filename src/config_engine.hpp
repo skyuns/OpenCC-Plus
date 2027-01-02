@@ -27,6 +27,7 @@ struct ConfigOptions {
   SegOverride segOverride = SegOverride::Default;
   NormOverride normOverride = NormOverride::Default;
   const ResourceZip* resourceZip = nullptr;
+  bool resourceZipFallback = false;
 };
 
 struct InspectResult {

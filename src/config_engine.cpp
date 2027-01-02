@@ -30,23 +30,11 @@ std::string JoinPath(const std::string& dir, const std::string& file) {
 }
 
 std::string ReadTextFile(const std::string& path) {
-  FILE* fp = OpenFileUtf8(path, "rb");
-  if (!fp) {
-    throw std::runtime_error("Cannot open file: " + path);
-  }
-  std::fseek(fp, 0, SEEK_END);
-  long sz = std::ftell(fp);
-  std::fseek(fp, 0, SEEK_SET);
   std::string out;
-  if (sz > 0) {
-    out.resize(static_cast<size_t>(sz));
-    size_t got = std::fread(out.data(), 1, static_cast<size_t>(sz), fp);
-    if (got != static_cast<size_t>(sz)) {
-      std::fclose(fp);
-      throw std::runtime_error("Failed reading file: " + path);
-    }
+  std::string err;
+  if (!ReadEntireFileToBuffer(path, out, err)) {
+    throw std::runtime_error(err);
   }
-  std::fclose(fp);
   return out;
 }
 
@@ -167,8 +155,16 @@ bool CollectDictPairs(const rapidjson::Value& doc,
   if (type != "ocd2" && type != "text") {
     throw std::runtime_error("Unsupported dictionary type: " + type);
   }
+  bool useZip = options.resourceZip && !options.resourceZipFallback;
+  if (options.resourceZip && options.resourceZipFallback) {
+    try {
+      ResolveFile(fileName, dirs);
+    } catch (...) {
+      useZip = true;
+    }
+  }
   std::vector<RawDictEntry> entries;
-  if (options.resourceZip) {
+  if (useZip) {
     std::string raw;
     if (!options.resourceZip->ReadFile(fileName, raw)) {
       throw std::runtime_error("Resource file not found in zip: " + fileName);
@@ -228,7 +224,8 @@ std::unique_ptr<ConverterEngine> ConverterEngine::LoadFromFile(
     const std::vector<std::string>& searchDirs,
     const ConfigOptions& options) {
   std::string jsonText;
-  if (options.resourceZip) {
+  bool cfgInZip = options.resourceZip && (!options.resourceZipFallback || !IsRegularFileUtf8(configPath));
+  if (cfgInZip) {
     if (!options.resourceZip->ReadFile(configPath, jsonText)) {
       throw std::runtime_error("Config file not found in zip: " + configPath);
     }
@@ -261,15 +258,22 @@ std::unique_ptr<ConverterEngine> ConverterEngine::LoadFromFile(
   } else if (options.normOverride == NormOverride::ForceOn) {
     try {
       std::shared_ptr<FastDict> d;
-      if (options.resourceZip) {
+      if (options.resourceZip && !options.resourceZipFallback) {
         std::string raw;
         if (!options.resourceZip->ReadFile("CJK_Compatibility_Ideographs.ocd2", raw)) {
           throw std::runtime_error("Missing CJK_Compatibility_Ideographs.ocd2 in zip");
         }
         d = FastDict::FromEntries(LoadOcd2Buffer(raw.data(), raw.size(), "CJK_Compatibility_Ideographs.ocd2"));
       } else {
-        std::string compatPath = ResolveFile("CJK_Compatibility_Ideographs.ocd2", dirs);
-        d = FastDict::FromEntries(LoadOcd2File(compatPath));
+        try {
+          std::string compatPath = ResolveFile("CJK_Compatibility_Ideographs.ocd2", dirs);
+          d = FastDict::FromEntries(LoadOcd2File(compatPath));
+        } catch (...) {
+          if (!options.resourceZip) throw;
+          std::string raw;
+          if (!options.resourceZip->ReadFile("CJK_Compatibility_Ideographs.ocd2", raw)) throw;
+          d = FastDict::FromEntries(LoadOcd2Buffer(raw.data(), raw.size(), "CJK_Compatibility_Ideographs.ocd2"));
+        }
       }
       if (d->ContainsNewlineInKey()) engine->normHasNewline_ = true;
       engine->normChain_.push_back(std::move(d));
@@ -294,7 +298,19 @@ std::unique_ptr<ConverterEngine> ConverterEngine::LoadFromFile(
         userDictName = res["user_dict_path"].GetString();
       }
     }
-    if (options.resourceZip) {
+    bool jiebaExternal = false;
+    if (options.resourceZip && options.resourceZipFallback) {
+      try {
+        ResolveFile(dictName, dirs);
+        jiebaExternal = true;
+      } catch (...) {
+        try {
+          ResolveFile("jieba_dict/jieba.dict.utf8", dirs);
+          jiebaExternal = true;
+        } catch (...) {}
+      }
+    }
+    if (options.resourceZip && (!options.resourceZipFallback || !jiebaExternal)) {
       std::string dictData;
       std::string usedDictName = dictName;
       if (!options.resourceZip->ReadFile(usedDictName, dictData)) {
@@ -350,6 +366,7 @@ std::unique_ptr<ConverterEngine> ConverterEngine::LoadFromFile(
         ConfigOptions segOpts;
         segOpts.includeTofuRiskDictionaries = true;
         segOpts.resourceZip = options.resourceZip;
+        segOpts.resourceZipFallback = options.resourceZipFallback;
         engine->mmsegDict_ = ParseDict(seg["dict"], dirs, segOpts);
         if (engine->mmsegDict_) {
           engine->segHasNewline_ = engine->mmsegDict_->ContainsNewlineInKey();
@@ -528,9 +545,48 @@ void ConverterEngine::ConvertSegmentBlock(std::string_view block,
   }
 
   if (jieba_) {
-    jieba_->Segment(working, scratch.jieba, [&](std::string_view seg) {
-      ApplyChain(mainChain_, seg, out, scratch);
-    });
+    const size_t chainSz = mainChain_.size();
+    if (chainSz == 2) {
+      const FastDict& d0 = *mainChain_[0];
+      const FastDict& d1 = *mainChain_[1];
+      jieba_->Segment(working, scratch.jieba, [&](std::string_view seg) {
+        const size_t sz = seg.size();
+        if (sz == 1) {
+          uint8_t b = static_cast<uint8_t>(seg[0]);
+          if (!d0.CanStartWithByte(b) && !d1.CanStartWithByte(b)) {
+            out.push_back(seg[0]);
+            return;
+          }
+        } else if (sz == 3) {
+          uint8_t b0 = static_cast<uint8_t>(seg[0]);
+          uint8_t b1 = static_cast<uint8_t>(seg[1]);
+          uint8_t b2 = static_cast<uint8_t>(seg[2]);
+          if (b0 >= 0xE0 && b0 <= 0xEF && (b1 & 0xC0) == 0x80 && (b2 & 0xC0) == 0x80) {
+            uint32_t cp = (static_cast<uint32_t>(b0 & 0x0F) << 12) |
+                          (static_cast<uint32_t>(b1 & 0x3F) << 6) |
+                          static_cast<uint32_t>(b2 & 0x3F);
+            if (!d0.CanStartWithBmp(cp) && !d1.CanStartWithBmp(cp)) {
+              out.append(seg.data(), 3);
+              return;
+            }
+          }
+        }
+        ApplyChain(mainChain_, seg, out, scratch);
+      });
+    } else if (chainSz == 1) {
+      const FastDict& d0 = *mainChain_[0];
+      jieba_->Segment(working, scratch.jieba, [&](std::string_view seg) {
+        if (seg.size() == 1 && !d0.CanStartWithByte(static_cast<uint8_t>(seg[0]))) {
+          out.push_back(seg[0]);
+          return;
+        }
+        ApplyDict(d0, seg, out);
+      });
+    } else {
+      jieba_->Segment(working, scratch.jieba, [&](std::string_view seg) {
+        ApplyChain(mainChain_, seg, out, scratch);
+      });
+    }
   } else if (mmsegDict_) {
     const FastDict& mm = *mmsegDict_;
     const char* p = working.data();
@@ -689,15 +745,7 @@ std::string ConverterEngine::ResolveConfigWithVirtualFallback(
     ConfigOptions& cfgOpts,
     bool* usedVirtual) {
   if (usedVirtual) *usedVirtual = false;
-  auto tryPath = [&](const std::string& p) -> std::string {
-    if (cfgOpts.resourceZip) {
-      if (auto hit = cfgOpts.resourceZip->FindCanonicalName(p); !hit.empty()) return hit;
-      if (p.size() < 5 || p.compare(p.size() - 5, 5, ".json") != 0) {
-        std::string withJson = p + ".json";
-        if (auto hit = cfgOpts.resourceZip->FindCanonicalName(withJson); !hit.empty()) return hit;
-      }
-      return "";
-    }
+  auto tryFile = [&](const std::string& p) -> std::string {
     if (IsRegularFileUtf8(p)) return p;
     if (p.size() < 5 || p.compare(p.size() - 5, 5, ".json") != 0) {
       std::string withJson = p + ".json";
@@ -705,14 +753,31 @@ std::string ConverterEngine::ResolveConfigWithVirtualFallback(
     }
     return "";
   };
+  auto tryZip = [&](const std::string& p) -> std::string {
+    if (auto hit = cfgOpts.resourceZip->FindCanonicalName(p); !hit.empty()) return hit;
+    if (p.size() < 5 || p.compare(p.size() - 5, 5, ".json") != 0) {
+      std::string withJson = p + ".json";
+      if (auto hit = cfgOpts.resourceZip->FindCanonicalName(withJson); !hit.empty()) return hit;
+    }
+    return "";
+  };
   auto resolveDirect = [&](const std::string& arg) -> std::string {
-    if (auto hit = tryPath(arg); !hit.empty()) return hit;
-    if (!cfgOpts.resourceZip) {
+    if (cfgOpts.resourceZip && cfgOpts.resourceZipFallback) {
+      // External files unconditionally take precedence over embedded zip.
+      if (auto hit = tryFile(arg); !hit.empty()) return hit;
       for (const auto& d : searchDirs) {
         if (d.empty()) continue;
-        std::string p = JoinPath(d, arg);
-        if (auto hit = tryPath(p); !hit.empty()) return hit;
+        if (auto hit = tryFile(JoinPath(d, arg)); !hit.empty()) return hit;
       }
+      return tryZip(arg);
+    }
+    if (cfgOpts.resourceZip) {
+      return tryZip(arg);
+    }
+    if (auto hit = tryFile(arg); !hit.empty()) return hit;
+    for (const auto& d : searchDirs) {
+      if (d.empty()) continue;
+      if (auto hit = tryFile(JoinPath(d, arg)); !hit.empty()) return hit;
     }
     return "";
   };

@@ -13,6 +13,9 @@
 #include "rapidjson/stringbuffer.h"
 #include "rapidjson/writer.h"
 #include "resource_zip.hpp"
+#ifdef OPENCC_EDITION_PRO
+#include "embedded_zip.hpp"
+#endif
 #include "stream_engine.hpp"
 
 #ifdef _WIN32
@@ -21,7 +24,26 @@
 
 namespace {
 
-constexpr const char* kAppVersion = "0.0.6.2";
+#ifndef OPENCC_APP_VERSION
+#define OPENCC_APP_VERSION "0.0.7.0"
+#endif
+constexpr const char* kAppVersion = OPENCC_APP_VERSION;
+
+#ifdef OPENCC_EDITION_PRO
+constexpr const char* kAppDisplayName = "OpenCC Pro";
+constexpr const char* kAppExeName = "opencc-pro";
+constexpr const char* kAppTag = "[Pro]";
+constexpr const char* kAppLicenseLine = "Author: skyuns | License: Apache-2.0 (includes miniz, cppjieba, MIT License)";
+constexpr const char* kAppProjectUrl = "https://github.com/skyuns/OpenCC-Pro";
+constexpr const char* kAppConfigHint = "Common built-in config names (bundled dictionaries):";
+#else
+constexpr const char* kAppDisplayName = "OpenCC Plus";
+constexpr const char* kAppExeName = "opencc-plus";
+constexpr const char* kAppTag = "[Plus]";
+constexpr const char* kAppLicenseLine = "Author: skyuns | License: Apache-2.0 (includes miniz, MIT License)";
+constexpr const char* kAppProjectUrl = "https://github.com/skyuns/OpenCC-Plus";
+constexpr const char* kAppConfigHint = "Common built-in config names (requires OpenCC dictionaries):";
+#endif
 
 enum class OutputMode { Convert, Segmentation, Inspect, Ambiguities };
 
@@ -40,15 +62,15 @@ bool ParseStrictUInt(const std::string& s, size_t minVal, size_t maxVal, size_t&
 }
 
 void PrintUsage(const char* prog, std::ostream& os = std::cout) {
-  std::string progName = prog ? prog : "opencc-plus";
+  std::string progName = prog ? prog : kAppExeName;
   size_t slashPos = progName.find_last_of("/\\");
   if (slashPos != std::string::npos) {
     progName = progName.substr(slashPos + 1);
   }
   os
-      << "\nOpenCC Plus v" << kAppVersion << "\n"
-      << "Author: skyuns | License: Apache-2.0 (includes miniz, MIT License)\n"
-      << "Project: https://github.com/skyuns/OpenCC-Plus\n"
+      << "\n" << kAppDisplayName << " v" << kAppVersion << "\n"
+      << kAppLicenseLine << "\n"
+      << "Project: " << kAppProjectUrl << "\n"
       << "Usage: " << progName << " [options]\n"
       << "  -c, --config <file>                  Config file (e.g. tw2s.json, or any *_jieba virtual variant or custom .json)\n"
       << "  -i, --input <file>                   Input file (default: stdin)\n"
@@ -63,15 +85,15 @@ void PrintUsage(const char* prog, std::ostream& os = std::cout) {
       << "  --noflush <0|1>                      Accepted for official CLI compatibility\n"
       << "  --resource-zip <file>                Load configs and dicts from ZIP (STORED/DEFLATE)\n"
       << "  --, --ignore_rest                    Stop parsing remaining arguments\n"
-      << "  --from-encoding, --encoding <enc>    [Plus] utf8|auto|utf16le|utf16be|big5|gbk|gb18030|shift_jis|euc-jp|iso-2022-jp\n"
-      << "  --to-encoding <enc>                  [Plus] same|utf8|utf16le|utf16be|big5|gbk|gb18030|shift_jis|euc-jp|iso-2022-jp\n"
-      << "  -t, --threads <N> (or -j <N>)        [Plus] Worker threads, 0=auto or 1..256 (default: auto)\n"
-      << "  --chunk-kb <KB>                      [Plus] Target chunk size in KB, 64..2048 (default: 512)\n"
-      << "  --measure                            [Plus] Print load/convert timing to stderr\n"
+      << "  --from-encoding, --encoding <enc>    " << kAppTag << " utf8|auto|utf16le|utf16be|big5|gbk|gb18030|shift_jis|euc-jp|iso-2022-jp\n"
+      << "  --to-encoding <enc>                  " << kAppTag << " same|utf8|utf16le|utf16be|big5|gbk|gb18030|shift_jis|euc-jp|iso-2022-jp\n"
+      << "  -t, --threads <N> (or -j <N>)        " << kAppTag << " Worker threads, 0=auto or 1..256 (default: auto)\n"
+      << "  --chunk-kb <KB>                      " << kAppTag << " Target chunk size in KB, 64..2048 (default: 512)\n"
+      << "  --measure                            " << kAppTag << " Print load/convert timing to stderr\n"
       << "  --version                            Display version information and exit\n"
       << "  -h, --help                           Show this help message\n"
       << "\n"
-      << "Common built-in config names (requires OpenCC dictionaries):\n"
+      << kAppConfigHint << "\n"
       << "  s2t, t2s, s2tw, tw2s, s2hk, hk2s, s2twp, tw2sp, t2tw, tw2t, t2hk, hk2t, t2jp, jp2t,\n"
       << "  s2t_jieba, s2tw_jieba, s2twp_jieba, tw2s_jieba, tw2sp_jieba, s2hk_jieba, hk2s_jieba\n"
       << "Press Enter to return to the command prompt.\n";
@@ -409,14 +431,14 @@ int main(int argc, char* argv[]) {
     } else if (arg == "--measure") {
       measure = true;
     } else if (arg == "--version") {
-      std::cout << "OpenCC Plus " << kAppVersion << "\n";
+      std::cout << kAppDisplayName << " " << kAppVersion << "\n";
       return 0;
     } else if (arg == "-h" || arg == "--help") {
-      PrintUsage(args.empty() ? "opencc-plus" : args[0].c_str(), std::cout);
+      PrintUsage(args.empty() ? kAppExeName : args[0].c_str(), std::cout);
       return 0;
     } else {
       std::cerr << "Unknown or incomplete argument: " << arg << "\n";
-      PrintUsage(args.empty() ? "opencc-plus" : args[0].c_str(), std::cerr);
+      PrintUsage(args.empty() ? kAppExeName : args[0].c_str(), std::cerr);
       return 1;
     }
   }
@@ -438,6 +460,12 @@ int main(int argc, char* argv[]) {
       resourceZip = opencc_plus::ResourceZip::OpenFromFile(resourceZipPath);
       cfgOpts.resourceZip = resourceZip.get();
     }
+#ifdef OPENCC_EDITION_PRO
+    else if (auto* ez = opencc_plus::EmbeddedZip()) {
+      cfgOpts.resourceZip = ez;
+      cfgOpts.resourceZipFallback = true;
+    }
+#endif
 
     std::vector<std::string> searchDirs = extraPaths;
     std::string exeDir = opencc_plus::GetExeDirUtf8();
@@ -465,30 +493,47 @@ int main(int argc, char* argv[]) {
       return 1;
     }
 
+    opencc_plus::ScopedFile finOwner;
     FILE* fin = stdin;
     if (!inputPath.empty()) {
-      fin = opencc_plus::OpenFileUtf8(inputPath, "rb");
-      if (!fin) {
+      finOwner.reset(opencc_plus::OpenFileUtf8(inputPath, "rb"));
+      if (!finOwner) {
         std::cerr << "Cannot open input file: " << inputPath << "\n";
         return 1;
       }
+      fin = finOwner.get();
     }
 
+    opencc_plus::ScopedFile foutOwner;
     std::string tempOutPath;
     FILE* fout = stdout;
     if (!outputPath.empty()) {
       if (sameFile) {
-        tempOutPath = outputPath + ".opencc_plus_tmp";
-        fout = opencc_plus::OpenFileUtf8(tempOutPath, "wb");
+        auto tick = static_cast<uint64_t>(
+            std::chrono::steady_clock::now().time_since_epoch().count());
+        tempOutPath = outputPath + ".opencc_plus_" +
+                      std::to_string(opencc_plus::GetCurrentPid()) + "_" +
+                      std::to_string(tick) + ".tmp";
+        foutOwner.reset(opencc_plus::OpenFileUtf8(tempOutPath, "wb"));
       } else {
-        fout = opencc_plus::OpenFileUtf8(outputPath, "wb");
+        foutOwner.reset(opencc_plus::OpenFileUtf8(outputPath, "wb"));
       }
-      if (!fout) {
-        if (fin != stdin) std::fclose(fin);
+      if (!foutOwner) {
         std::cerr << "Cannot open output file: " << outputPath << "\n";
         return 1;
       }
+      fout = foutOwner.get();
     }
+
+    struct TempRemover {
+      std::string* path = nullptr;
+      bool armed = true;
+      ~TempRemover() {
+        if (armed && path && !path->empty()) {
+          opencc_plus::RemoveFileUtf8(*path);
+        }
+      }
+    } tempGuard{&tempOutPath, !tempOutPath.empty()};
 
     opencc_plus::StreamStats stats;
     bool lineByLine = (outputMode != OutputMode::Convert);
@@ -572,56 +617,54 @@ int main(int argc, char* argv[]) {
       bool needTranscodeOut = (effectiveOut != opencc_plus::TextEncoding::Utf8);
 
       FILE* convIn = fin;
-      FILE* tmpIn = nullptr;
+      opencc_plus::ScopedFile tmpIn;
       if (needTranscodeIn) {
-        tmpIn = opencc_plus::OpenTempFilePortable();
+        tmpIn.reset(opencc_plus::OpenTempFilePortable());
         if (!tmpIn) throw std::runtime_error("Cannot create temporary input buffer");
-        opencc_plus::TranscodeFileToUtf8(fin, det.encoding, det.bomBytes, tmpIn);
-        std::fseek(tmpIn, 0, SEEK_SET);
-        convIn = tmpIn;
+        opencc_plus::TranscodeFileToUtf8(fin, det.encoding, det.bomBytes, tmpIn.get());
+        std::fseek(tmpIn.get(), 0, SEEK_SET);
+        convIn = tmpIn.get();
       }
 
       FILE* convOut = fout;
-      FILE* tmpOut = nullptr;
+      opencc_plus::ScopedFile tmpOut;
       if (needTranscodeOut) {
-        tmpOut = opencc_plus::OpenTempFilePortable();
+        tmpOut.reset(opencc_plus::OpenTempFilePortable());
         if (!tmpOut) {
-          if (tmpIn) std::fclose(tmpIn);
           throw std::runtime_error("Cannot create temporary output buffer");
         }
-        convOut = tmpOut;
+        convOut = tmpOut.get();
       }
 
       stats = opencc_plus::ConvertStreamParallel(*engine, convIn, convOut, streamOpts);
 
       if (needTranscodeOut) {
-        std::fflush(tmpOut);
-        std::fseek(tmpOut, 0, SEEK_SET);
+        std::fflush(tmpOut.get());
+        std::fseek(tmpOut.get(), 0, SEEK_SET);
         bool writeBom = (toEnc == opencc_plus::TextEncoding::Same) ? det.hasBom
                         : (effectiveOut == opencc_plus::TextEncoding::Utf16Le ||
                            effectiveOut == opencc_plus::TextEncoding::Utf16Be);
-        opencc_plus::TranscodeFileFromUtf8(tmpOut, effectiveOut, writeBom, fout);
-        std::fclose(tmpOut);
+        opencc_plus::TranscodeFileFromUtf8(tmpOut.get(), effectiveOut, writeBom, fout);
+        tmpOut.reset();
       }
-      if (tmpIn) std::fclose(tmpIn);
+      tmpIn.reset();
     } else {
       stats = opencc_plus::ConvertStreamParallel(*engine, fin, fout, streamOpts);
     }
 
     bool writeErr = (std::ferror(fout) != 0);
     if (std::fflush(fout) != 0) writeErr = true;
-    if (fin != stdin) std::fclose(fin);
-    if (fout != stdout) {
-      if (std::fclose(fout) != 0) writeErr = true;
+    finOwner.reset();
+    if (foutOwner) {
+      FILE* rawOut = foutOwner.release();
+      if (std::fclose(rawOut) != 0) writeErr = true;
     }
 
     if (writeErr) {
-      if (!tempOutPath.empty()) {
-        opencc_plus::RemoveFileUtf8(tempOutPath);
-      }
       throw std::runtime_error("Write failed for output file: " +
                                (outputPath.empty() ? std::string("stdout") : outputPath));
     }
+    tempGuard.armed = false;
 
     if (!tempOutPath.empty()) {
       if (!opencc_plus::RenameFileReplaceUtf8(tempOutPath, outputPath)) {
@@ -645,7 +688,7 @@ int main(int argc, char* argv[]) {
       std::fprintf(stderr, "load=%.1fms convert=%.1fms total=%.1fms\n", loadMs, convTotalMs, totalMs);
     }
   } catch (const std::exception& e) {
-    std::cerr << "opencc-plus error: " << e.what() << "\n";
+    std::cerr << kAppExeName << " error: " << e.what() << "\n";
     return 1;
   }
 
