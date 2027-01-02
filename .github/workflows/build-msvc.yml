@@ -4,8 +4,27 @@ on:
   workflow_dispatch:
 
 jobs:
-  build-msvc-x64:
+  build-matrix:
     runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: mt_ltcg
+            crt: /MT
+            gl: /GL
+            ltcg: /LTCG
+            marisa_crt: /MT
+          - name: md_noltcg
+            crt: /MD
+            gl: ""
+            ltcg: ""
+            marisa_crt: /MD
+          - name: mt_noltcg
+            crt: /MT
+            gl: ""
+            ltcg: ""
+            marisa_crt: /MT
 
     steps:
       - name: Checkout repository
@@ -29,7 +48,7 @@ jobs:
           git -C "$repo" fetch --depth 1 origin b53112dee0e07230b1b8d1bc43d3ed6ce0aa7962
           git -C "$repo" checkout --detach FETCH_HEAD
 
-      - name: Build static marisa.lib (MSVC x64 /MD)
+      - name: Build static marisa.lib
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
@@ -41,7 +60,7 @@ jobs:
           foreach ($f in $files) {
             $safe = ($f.FullName -replace '[:\\/\.]', '_') + ".obj"
             $obj = Join-Path $buildDir $safe
-            cl.exe /nologo /O2 /std:c++17 /MD /EHsc /utf-8 /DNOMINMAX /D_CRT_SECURE_NO_WARNINGS `
+            cl.exe /nologo /O2 /std:c++17 ${{ matrix.marisa_crt }} /EHsc /utf-8 /DNOMINMAX /D_CRT_SECURE_NO_WARNINGS `
               /I"$marisaDir\include" /I"$marisaDir\lib" `
               /c "$($f.FullName)" /Fo"$obj"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -49,9 +68,8 @@ jobs:
           }
           lib.exe /nologo /OUT:"$buildDir\marisa.lib" $objs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Get-Item "$buildDir\marisa.lib"
 
-      - name: Build opencc-plus.exe (MSVC /O2 /MD /GL /LTCG)
+      - name: Build opencc-plus.exe (${{ matrix.name }})
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
@@ -60,47 +78,32 @@ jobs:
           $marisaLib = "$env:RUNNER_TEMP\marisa-build\marisa.lib"
           $res = "$env:RUNNER_TEMP\opencc_plus.res"
           $minizObj = "$env:RUNNER_TEMP\miniz.obj"
+          $glFlag = "${{ matrix.gl }}"
+          $ltcgFlag = "${{ matrix.ltcg }}"
+          $clExtra = @()
+          if ($glFlag -ne "") { $clExtra += $glFlag }
+          $linkExtra = @()
+          if ($ltcgFlag -ne "") { $linkExtra += $ltcgFlag }
           Push-Location src
           rc.exe /nologo /c 65001 /fo "$res" opencc_plus.rc
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cl.exe /nologo /O2 /MD /TC /DNDEBUG /D_CRT_SECURE_NO_WARNINGS /c third_party\miniz.c /Fo"$minizObj"
+          cl.exe /nologo /O2 ${{ matrix.crt }} /TC /DNDEBUG /D_CRT_SECURE_NO_WARNINGS /c third_party\miniz.c /Fo"$minizObj"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cl.exe /nologo /O2 /std:c++20 /MD /EHsc /utf-8 /GL /W3 `
+          cl.exe /nologo /O2 /std:c++20 ${{ matrix.crt }} /EHsc /utf-8 @clExtra /W3 `
             /DWIN32 /DNDEBUG /D_WINDOWS /DUNICODE /D_UNICODE /DNOMINMAX /D_CRT_SECURE_NO_WARNINGS `
             /I. /I"$rj" /I"$mr" `
             main.cpp gui_win32.cpp ocd2_loader.cpp fast_jieba.cpp `
             config_engine.cpp stream_engine.cpp encoding.cpp "$minizObj" "$res" "$marisaLib" `
-            /link /LTCG /SUBSYSTEM:WINDOWS /ENTRY:mainCRTStartup /OUT:"..\opencc-plus.exe" `
+            /link @linkExtra /SUBSYSTEM:WINDOWS /ENTRY:mainCRTStartup /OUT:"..\opencc-plus.exe" `
             comctl32.lib comdlg32.lib shell32.lib version.lib ole32.lib shlwapi.lib gdi32.lib user32.lib uxtheme.lib d2d1.lib dwrite.lib
           $rc = $LASTEXITCODE
           Pop-Location
           if ($rc -ne 0) { exit $rc }
           Get-Item opencc-plus.exe
 
-      - name: Verify dependencies and SHA-256
-        shell: pwsh
-        run: |
-          dumpbin /DEPENDENTS opencc-plus.exe
-          $hash = (Get-FileHash -Algorithm SHA256 opencc-plus.exe).Hash.ToLower()
-          Write-Host "SHA256: $hash"
-          "$hash  opencc-plus.exe" | Out-File -Encoding ascii opencc-plus.exe.sha256
-
-      - name: Shift timestamps to Taipei time for artifact zip
-        shell: pwsh
-        run: |
-          # upload-artifact 的 zip 以 UTC 寫入 DOS 時間，解壓顯示差 8 小時；
-          # 先把檔案時間 +8 小時，解壓後即為台北時間（未來若改用 Compress-Archive 請移除此步）
-          foreach ($f in @("opencc-plus.exe", "opencc-plus.exe.sha256")) {
-            $item = Get-Item $f
-            $item.LastWriteTime = $item.LastWriteTime.AddHours(8)
-            Get-Item $f
-          }
-
-      - name: Upload OpenCC-Plus MSVC artifact
+      - name: Upload artifact (${{ matrix.name }})
         uses: actions/upload-artifact@v4
         with:
-          name: OpenCC-Plus-win64-msvc
-          path: |
-            opencc-plus.exe
-            opencc-plus.exe.sha256
+          name: opencc-plus-${{ matrix.name }}
+          path: opencc-plus.exe
           if-no-files-found: error
