@@ -745,28 +745,7 @@ std::string ConverterEngine::ResolveConfigWithVirtualFallback(
     ConfigOptions& cfgOpts,
     bool* usedVirtual) {
   if (usedVirtual) *usedVirtual = false;
-  auto tryPath = [&](const std::string& p) -> std::string {
-    if (cfgOpts.resourceZip && cfgOpts.resourceZipFallback) {
-      if (IsRegularFileUtf8(p)) return p;
-      if (p.size() < 5 || p.compare(p.size() - 5, 5, ".json") != 0) {
-        std::string withJson = p + ".json";
-        if (IsRegularFileUtf8(withJson)) return withJson;
-      }
-      if (auto hit = cfgOpts.resourceZip->FindCanonicalName(p); !hit.empty()) return hit;
-      if (p.size() < 5 || p.compare(p.size() - 5, 5, ".json") != 0) {
-        std::string withJson = p + ".json";
-        if (auto hit = cfgOpts.resourceZip->FindCanonicalName(withJson); !hit.empty()) return hit;
-      }
-      return "";
-    }
-    if (cfgOpts.resourceZip) {
-      if (auto hit = cfgOpts.resourceZip->FindCanonicalName(p); !hit.empty()) return hit;
-      if (p.size() < 5 || p.compare(p.size() - 5, 5, ".json") != 0) {
-        std::string withJson = p + ".json";
-        if (auto hit = cfgOpts.resourceZip->FindCanonicalName(withJson); !hit.empty()) return hit;
-      }
-      return "";
-    }
+  auto tryFile = [&](const std::string& p) -> std::string {
     if (IsRegularFileUtf8(p)) return p;
     if (p.size() < 5 || p.compare(p.size() - 5, 5, ".json") != 0) {
       std::string withJson = p + ".json";
@@ -774,14 +753,31 @@ std::string ConverterEngine::ResolveConfigWithVirtualFallback(
     }
     return "";
   };
+  auto tryZip = [&](const std::string& p) -> std::string {
+    if (auto hit = cfgOpts.resourceZip->FindCanonicalName(p); !hit.empty()) return hit;
+    if (p.size() < 5 || p.compare(p.size() - 5, 5, ".json") != 0) {
+      std::string withJson = p + ".json";
+      if (auto hit = cfgOpts.resourceZip->FindCanonicalName(withJson); !hit.empty()) return hit;
+    }
+    return "";
+  };
   auto resolveDirect = [&](const std::string& arg) -> std::string {
-    if (auto hit = tryPath(arg); !hit.empty()) return hit;
-    if (!cfgOpts.resourceZip || cfgOpts.resourceZipFallback) {
+    if (cfgOpts.resourceZip && cfgOpts.resourceZipFallback) {
+      // External files unconditionally take precedence over embedded zip.
+      if (auto hit = tryFile(arg); !hit.empty()) return hit;
       for (const auto& d : searchDirs) {
         if (d.empty()) continue;
-        std::string p = JoinPath(d, arg);
-        if (auto hit = tryPath(p); !hit.empty()) return hit;
+        if (auto hit = tryFile(JoinPath(d, arg)); !hit.empty()) return hit;
       }
+      return tryZip(arg);
+    }
+    if (cfgOpts.resourceZip) {
+      return tryZip(arg);
+    }
+    if (auto hit = tryFile(arg); !hit.empty()) return hit;
+    for (const auto& d : searchDirs) {
+      if (d.empty()) continue;
+      if (auto hit = tryFile(JoinPath(d, arg)); !hit.empty()) return hit;
     }
     return "";
   };
