@@ -181,7 +181,7 @@
 | `ver.1.4.1` | 23 | **23/23 OK**（0 fail） | 5 個 `.utf8` 詞典檔 |
 | `ver.1.4.2` | 23 | **23/23 OK**（0 fail） | 5 個 `.utf8` 詞典檔 |
 | `v1.4.2.dev62` | 26 | **26/26 通過**（6 MB 寫實語料對照基準） | `jieba_merged.ocd2`（含小篆 `t2seal`/`s2seal`） |
-| `v1.4.2.dev67` | — | **8/8 一致**（`b53112de`，63.8 MB 國語辭典語料 8 模式 SHA-256 100% 一致） | `jieba_merged.ocd2`（含小篆 `t2seal`/`s2seal`） |
+| `v1.4.2.dev67` | 26 | **26/26 通過**（`b53112de`，6 MB 寫實語料 22 EXACT + 4 官方 1 MB 切塊差異；63.8 MB 國語辭典語料 8/8 SHA-256 一致） | `jieba_merged.ocd2`（含小篆 `t2seal`/`s2seal`） |
 
 > 註：不支援早期 OpenCC 1.0.x 的 `.ocd`（Darts-Clone）格式。
 
