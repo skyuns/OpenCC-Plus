@@ -11,6 +11,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Set timezone to Taipei (UTC+8)
+        shell: pwsh
+        run: tzutil /s "Taipei Standard Time"
+
       - name: Setup MSVC x64 developer command prompt
         uses: ilammy/msvc-dev-cmd@v1
         with:
