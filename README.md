@@ -2,7 +2,7 @@
 
 基於官方 [BYVoid/OpenCC](https://github.com/BYVoid/OpenCC) 詞庫與設定格式打造的高速多執行緒繁簡轉換工具（單一靜態執行檔 `opencc-plus.exe`，同時支援圖形介面與命令列）。
 
-> 方案計畫由 **Muse** 草擬；邏輯程式碼、圖示、編譯與說明文件 **100% 由 Antigravity 自主生成**。
+> 方案計畫由 **Muse** 草擬；主要程式碼、圖示、編譯與說明文件由 **Antigravity** 生成，部分調整由 **Muse** 協助。
 
 ---
 
@@ -57,7 +57,7 @@
 3. **雙擊啟動**：進入圖形介面（`檔案轉換` / `文字轉換`）。
    - **設定檔儲存位置**：預設寫入執行檔同目錄的 `opencc-plus.ini`（方便綠色攜帶）；若所在目錄無寫入權限（例如置於 `C:\Program Files\`），會自動改存至 `%APPDATA%\OpenCC-Plus\opencc-plus.ini`，避免設定因權限不足而靜默遺失。
    - **記憶上次設定**：GUI 會記住上次轉換模式與檔案清單排序方式。
-   - **紀錄檔**：`opencc-plus.log` 與 `opencc-plus.ini` 放在同一目錄（同樣遵循上述 `%APPDATA%` 備援），並自動只保留最後 **100 行**，避免無限增長。
+   - **紀錄檔**：`opencc-plus.log` 與 `opencc-plus.ini` 放在同一目錄（同樣遵循上述 `%APPDATA%` 備援），並自動只保留最後 **100 筆**，避免無限增長。
 4. **命令列啟動**：例如：
    ```bat
    opencc-plus.exe -c tw2sp_jieba.json -i input.txt -o output.txt
@@ -160,7 +160,7 @@
 
 ### 2. 63.8 MB 國語辭典語料（8 種常用模式）
 
-- **測試語料**：教育部重編國語辭典修訂本、簡編本與成語典合併語料（214,576 筆，63.8 MB UTF-8；簡體基準由官方 `dev67 tw2s` 產生）
+- **測試語料**：教育部重編國語辭典修訂本、簡編本與成語典合併語料（214,576 筆，原 CSV 60.9 MB／簡體基準檔 63.8 MB UTF-8，簡體基準由官方 `dev67 tw2s` 產生）
 - **對照基準**：官方 `opencc-v1.4.2.dev67`（`b53112de`） vs `opencc-plus.exe 0.0.7.0`
 - **結果統計**：`t2s`、`tw2s`、`tw2sp`、`tw2sp_jieba`、`s2t`、`s2tw`、`s2twp`、`s2tw_jieba` **8/8 SHA-256 100% 一致**。
 
@@ -220,4 +220,4 @@
 - **授權**：[Apache-2.0 License](LICENSE)（第三方授權：[miniz](src/third_party/miniz_LICENSE)／[cppjieba](src/third_party/cppjieba_LICENSE)／[rapidjson](src/third_party/rapidjson_LICENSE)／[marisa](src/third_party/marisa_LICENSE)）｜未包含詞庫，須配合 BYVoid/OpenCC 詞庫
 - **分工說明**：
   - 方案計畫：由 **Muse** 草擬。
-  - 邏輯程式碼、圖示、編譯與說明文件：**100% Antigravity 自主生成**。
+  - 主要程式碼、圖示、編譯與說明文件：**Antigravity** 生成（部分調整由 **Muse** 協助）。
