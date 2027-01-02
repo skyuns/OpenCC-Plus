@@ -692,6 +692,7 @@ struct AppState {
   // Controls
   HWND hTabFiles = nullptr, hTabText = nullptr, hLblLang = nullptr, hCbUiLang = nullptr, hBtnSettings = nullptr, hBtnHelp = nullptr;
   HWND hSettingsDlg = nullptr;
+  HWND hHelpDlg = nullptr;
   HWND hLblSrc = nullptr, hCbSrc = nullptr, hBtnSwapLang = nullptr, hLblDst = nullptr, hCbDst = nullptr;
   HWND hChkPhrases = nullptr, hChkJieba = nullptr, hLblCfg = nullptr, hCbConfig = nullptr, hLblSealHint = nullptr;
   HWND hLblMru = nullptr;
@@ -4597,10 +4598,14 @@ LRESULT CALLBACK HelpWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_COMMAND:
       if (LOWORD(wp) == ID_HELP_CLOSE) { DestroyWindow(hwnd); return 0; }
       break;
+    case WM_KEYDOWN:
+      if (wp == VK_ESCAPE) { DestroyWindow(hwnd); return 0; }
+      break;
     case WM_CLOSE:
       DestroyWindow(hwnd);
       return 0;
     case WM_DESTROY:
+      if (g_app && g_app->hHelpDlg == hwnd) g_app->hHelpDlg = nullptr;
       if (g_app && g_app->hwnd) {
         EnableWindow(g_app->hwnd, TRUE);
         SetForegroundWindow(g_app->hwnd);
@@ -4638,6 +4643,7 @@ void ShowHelpDialog() {
     EnableWindow(g_app->hwnd, TRUE);
     return;
   }
+  g_app->hHelpDlg = dlg;
   HWND hTxt = CreateWindowExW(0, L"STATIC", s.helpBody, WS_CHILD | WS_VISIBLE | SS_NOPREFIX,
                               S(20), S(80), S(550), S(296), dlg, nullptr, g_app->hInst, nullptr);
   SendMessageW(hTxt, WM_SETFONT, reinterpret_cast<WPARAM>(g_app->fontUi), TRUE);
@@ -5579,6 +5585,11 @@ int RunGuiApp(HINSTANCE hInstance) {
     if (msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE && state.hSettingsDlg &&
         (msg.hwnd == state.hSettingsDlg || IsChild(state.hSettingsDlg, msg.hwnd))) {
       PostMessageW(state.hSettingsDlg, WM_COMMAND, ID_SET_CANCEL, 0);
+      continue;
+    }
+    if (msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE && state.hHelpDlg &&
+        (msg.hwnd == state.hHelpDlg || IsChild(state.hHelpDlg, msg.hwnd))) {
+      PostMessageW(state.hHelpDlg, WM_CLOSE, 0, 0);
       continue;
     }
     TranslateMessage(&msg);
