@@ -166,7 +166,7 @@
 
 ## 相容性與技術來源（Apache-2.0）
 
-### 官方 Windows 攜帶版相容性實測（`1.1.9`～`1.4.2.dev62`）
+### 官方 Windows 攜帶版相容性實測（`1.1.9`～`1.4.2.dev67`）
 
 直接以官方攜帶版 `share/opencc/` 內附之標準 `.json`、`.ocd2` 詞典（含 `STPhrases.ocd2`、`STCharacters.ocd2`、`TSPhrases.ocd2`、`TSCharacters.ocd2`、`TWPhrases.ocd2`、`HKVariants.ocd2` 等）與 `jieba_dict/` 進行載入與轉換測試：
 
@@ -181,6 +181,7 @@
 | `ver.1.4.1` | 23 | **23/23 OK**（0 fail） | 5 個 `.utf8` 詞典檔 |
 | `ver.1.4.2` | 23 | **23/23 OK**（0 fail） | 5 個 `.utf8` 詞典檔 |
 | `v1.4.2.dev62` | 26 | **26/26 通過**（6 MB 寫實語料對照基準） | `jieba_merged.ocd2`（含小篆 `t2seal`/`s2seal`） |
+| `v1.4.2.dev67` | — | **8/8 一致**（`b53112de`，63.8 MB 國語辭典語料 8 模式 SHA-256 100% 一致） | `jieba_merged.ocd2`（含小篆 `t2seal`/`s2seal`） |
 
 > 註：不支援早期 OpenCC 1.0.x 的 `.ocd`（Darts-Clone）格式。
 
@@ -191,7 +192,7 @@
   - `.json` 設定管線（`normalization`、`segmentation`、`conversion_chain`、`group`、`inline`、`may_output_tofu`）語意與群組優先順序。
   - `fast_jieba` 演算法對齊 `BYVoid/OpenCC` 之 `JiebaSegmentation.cpp` + `cppjieba`（權重公式、`SPECIAL_SEPARATORS`、DAG+DP、Viterbi HMM），並相容新版 `jieba_merged.ocd2` 與舊版 `.utf8` 結巴詞典檔。
   - CLI 輸出規格：`--segmentation`、`--inspect`、`--ambiguities`（`def`／`lit`／`amb`／`end` JSONL）與 `--measured_result`。
-- **自行重新實作部分**：多執行緒智慧邊界切塊串流引擎、BMP 查找表 `FastDict`（含 SWAR ASCII 與 8 KiB BMP 候選位元圖跳過）、`fast_jieba` 零每句配置優化、多編碼自動偵測、以及 Win32 雙模式圖形介面。
+- **自行重新實作部分**：多執行緒智慧邊界切塊串流引擎、BMP 查找表 `FastDict`（合併緊湊 `BmpEntry` 降低快取未命中、含 SWAR ASCII 與 8 KiB BMP 候選位元圖跳過）、`fast_jieba` 零每句配置與短詞快路徑優化、多編碼自動偵測、以及 Win32 雙模式圖形介面。
 
 ---
 
