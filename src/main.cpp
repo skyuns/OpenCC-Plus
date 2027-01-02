@@ -25,7 +25,7 @@
 namespace {
 
 #ifndef OPENCC_APP_VERSION
-#define OPENCC_APP_VERSION "0.0.6.3"
+#define OPENCC_APP_VERSION "0.0.7.0"
 #endif
 constexpr const char* kAppVersion = OPENCC_APP_VERSION;
 

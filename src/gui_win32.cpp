@@ -50,7 +50,7 @@ namespace opencc_plus {
 namespace {
 
 #ifndef OPENCC_APP_VERSION
-#define OPENCC_APP_VERSION "0.0.6.3"
+#define OPENCC_APP_VERSION "0.0.7.0"
 #endif
 #define OPENCC_WIDE_IMPL(x) L##x
 #define OPENCC_WIDE(x) OPENCC_WIDE_IMPL(x)

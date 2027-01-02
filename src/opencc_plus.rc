@@ -24,12 +24,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "skyuns"
             VALUE "FileDescription", "OpenCC Plus (High-Speed OpenCC CLI & GUI)"
-            VALUE "FileVersion", "0.0.6.3"
+            VALUE "FileVersion", "0.0.7.0"
             VALUE "InternalName", "opencc-plus.exe"
             VALUE "LegalCopyright", "Apache-2.0 License"
             VALUE "OriginalFilename", "opencc-plus.exe"
             VALUE "ProductName", "OpenCC Plus"
-            VALUE "ProductVersion", "0.0.6.3"
+            VALUE "ProductVersion", "0.0.7.0"
         END
     END
     BLOCK "VarFileInfo"

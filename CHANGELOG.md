@@ -4,10 +4,10 @@
 
 ---
 
-## v0.0.6.3（2027-01-02）
-- 優化 `FastJieba::Segment()` 熱路徑：改為邊解碼邊切句（常駐 L1 Cache）、合併 4 個 BMP 查表為單一緊湊 `BmpEntry` struct、移除多餘 `mpStart`/`mpLen` 重建迴圈；演算法與輸出與官方完全一致（雲端單執行緒 `tw2sp_jieba` 實測 581.6 → 505.6 ms，**-13.1%**）。
-- 穩定性強化：`ThreadPool` 以 `std::exception_ptr` 捕捉背景例外並補上 `ncl == 0` 防護；統一抽離 64-bit RAII 讀檔 helper（`ScopedFile` / `_ftelli64` / `ftello`）；`FastJieba` 改用 locale 無關之 `std::from_chars` 並補上 Trie `edgeCount` 溢位檢查；`--in-place` 暫存檔名加入 PID + 時間戳；`ResourceZip` 補上 128 MiB 單檔上限、`..` 路徑正規化與 mutex 保護；CI 固定 `BYVoid/OpenCC` commit。
-- 文件對齊：明確說明 CLI 預設使用全部邏輯核心（`-t <N>` 可指定）、GUI 預設保留 2 條核心（`核心數 − 2`，設定內可切換）以維持介面流暢。
+## v0.0.7.0（2027-01-02）
+- 效能躍進：`FastJieba` 邊解碼邊切句與 `BmpEntry` 合併、`FastDict` 合併 16-byte `BmpEntry` 及 Jieba 短詞快路徑（16T `x4.txt` `tw2s` `1.53 → 1.46 s`、`tw2sp_jieba` `4.15 → 3.06 s`，**-26%**）。
+- 穩定性強化：`ThreadPool` 例外捕捉、64-bit RAII 讀檔 helper、`std::from_chars` 解析、ZIP 128 MiB 上限／`..` 防護與 `main` CI 固定上游 commit。
+- 架構與文件：新增 `#ifdef OPENCC_EDITION_PRO` 共用核心介面（Plus 預設行為不變），並說明 CLI 全核心／GUI 保留 2 核設計。
 
 ## v0.0.6.2（2027-01-01）
 - 新增 8 KiB BMP 候選字元 bitmap 跳字，非候選字元整段略過，提升轉換速度（實機單執行緒 t2s 約 155.5 → 266.6 MB/s、tw2sp 約 65.5 → 84.8 MB/s；繁轉簡高命中語料不變慢）。
