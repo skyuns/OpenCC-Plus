@@ -269,10 +269,7 @@ void FastJieba::LoadDictFromData(const std::string& dictData, bool isOcd2,
   maxWeight_ = baseWeights.back();
   medianWeight_ = baseWeights[baseWeights.size() / 2];
 
-  hasSingleBmp_.assign(65536, 0);
-  singleWeightBmp_.assign(65536, 0.0);
-  multiRootBmp_.assign(65536, -1);
-  isSingleUserBmp_.assign(65536, 0);
+  bmp_.assign(65536, BmpEntry{});
 
   struct BuildNode {
     std::vector<std::pair<uint32_t, int32_t>> children;
@@ -296,9 +293,8 @@ void FastJieba::LoadDictFromData(const std::string& dictData, bool isOcd2,
     if (runes.size() == 1) {
       uint32_t r = runes[0];
       if (r < 65536) {
-        hasSingleBmp_[r] = 1;
-        singleWeightBmp_[r] = weight;
-        if (isUserEntry) isSingleUserBmp_[r] = 1;
+        bmp_[r].weight = weight;
+        bmp_[r].flags = static_cast<uint8_t>(1u | (isUserEntry ? 2u : 0u));
       } else {
         singleNonBmp_[r] = weight;
         if (isUserEntry) singleUserNonBmp_.insert(r);
@@ -309,8 +305,8 @@ void FastJieba::LoadDictFromData(const std::string& dictData, bool isOcd2,
     uint32_t r0 = runes[0];
     int32_t cur = -1;
     if (r0 < 65536) {
-      if (multiRootBmp_[r0] < 0) multiRootBmp_[r0] = addNode();
-      cur = multiRootBmp_[r0];
+      if (bmp_[r0].multiRoot < 0) bmp_[r0].multiRoot = addNode();
+      cur = bmp_[r0].multiRoot;
     } else {
       auto mit = multiRootNonBmp_.find(r0);
       if (mit == multiRootNonBmp_.end()) {
