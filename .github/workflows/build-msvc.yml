@@ -85,6 +85,17 @@ jobs:
           Write-Host "SHA256: $hash"
           "$hash  opencc-plus.exe" | Out-File -Encoding ascii opencc-plus.exe.sha256
 
+      - name: Shift timestamps to Taipei time for artifact zip
+        shell: pwsh
+        run: |
+          # upload-artifact 的 zip 以 UTC 寫入 DOS 時間，解壓顯示差 8 小時；
+          # 先把檔案時間 +8 小時，解壓後即為台北時間（未來若改用 Compress-Archive 請移除此步）
+          foreach ($f in @("opencc-plus.exe", "opencc-plus.exe.sha256")) {
+            $item = Get-Item $f
+            $item.LastWriteTime = $item.LastWriteTime.AddHours(8)
+            Get-Item $f
+          }
+
       - name: Upload OpenCC-Plus MSVC artifact
         uses: actions/upload-artifact@v4
         with:
