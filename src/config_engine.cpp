@@ -545,9 +545,48 @@ void ConverterEngine::ConvertSegmentBlock(std::string_view block,
   }
 
   if (jieba_) {
-    jieba_->Segment(working, scratch.jieba, [&](std::string_view seg) {
-      ApplyChain(mainChain_, seg, out, scratch);
-    });
+    const size_t chainSz = mainChain_.size();
+    if (chainSz == 2) {
+      const FastDict& d0 = *mainChain_[0];
+      const FastDict& d1 = *mainChain_[1];
+      jieba_->Segment(working, scratch.jieba, [&](std::string_view seg) {
+        const size_t sz = seg.size();
+        if (sz == 1) {
+          uint8_t b = static_cast<uint8_t>(seg[0]);
+          if (!d0.CanStartWithByte(b) && !d1.CanStartWithByte(b)) {
+            out.push_back(seg[0]);
+            return;
+          }
+        } else if (sz == 3) {
+          uint8_t b0 = static_cast<uint8_t>(seg[0]);
+          uint8_t b1 = static_cast<uint8_t>(seg[1]);
+          uint8_t b2 = static_cast<uint8_t>(seg[2]);
+          if (b0 >= 0xE0 && b0 <= 0xEF && (b1 & 0xC0) == 0x80 && (b2 & 0xC0) == 0x80) {
+            uint32_t cp = (static_cast<uint32_t>(b0 & 0x0F) << 12) |
+                          (static_cast<uint32_t>(b1 & 0x3F) << 6) |
+                          static_cast<uint32_t>(b2 & 0x3F);
+            if (!d0.CanStartWithBmp(cp) && !d1.CanStartWithBmp(cp)) {
+              out.append(seg.data(), 3);
+              return;
+            }
+          }
+        }
+        ApplyChain(mainChain_, seg, out, scratch);
+      });
+    } else if (chainSz == 1) {
+      const FastDict& d0 = *mainChain_[0];
+      jieba_->Segment(working, scratch.jieba, [&](std::string_view seg) {
+        if (seg.size() == 1 && !d0.CanStartWithByte(static_cast<uint8_t>(seg[0]))) {
+          out.push_back(seg[0]);
+          return;
+        }
+        ApplyDict(d0, seg, out);
+      });
+    } else {
+      jieba_->Segment(working, scratch.jieba, [&](std::string_view seg) {
+        ApplyChain(mainChain_, seg, out, scratch);
+      });
+    }
   } else if (mmsegDict_) {
     const FastDict& mm = *mmsegDict_;
     const char* p = working.data();
