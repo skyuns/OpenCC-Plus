@@ -212,9 +212,7 @@ void FastDict::BuildFromDictList(
   policy_ = policy;
   isMerged_ = isMerged;
 
-  singleBmp_.assign(65536, ValSpan{});
-  multiRootBmp_.assign(65536, -1);
-  multiRootMinDictBmp_.assign(65536, kNoDict);
+  bmp_.assign(65536, BmpEntry{});
 
   struct BuildNode {
     std::vector<std::pair<uint32_t, int32_t>> children;
@@ -274,9 +272,12 @@ void FastDict::BuildFromDictList(
       if (cps.size() == 1) {
         uint32_t cp = cps[0];
         if (cp < 65536) {
-          if (singleBmp_[cp].dictIdx <= dIdx) continue;
+          auto& be = bmp_[cp];
+          if (be.dictIdx <= dIdx) continue;
           auto [off, len] = internValue(val);
-          singleBmp_[cp] = ValSpan{off, len, dIdx};
+          be.offset = off;
+          be.len = len;
+          be.dictIdx = dIdx;
           updateMulti(key, srcMulti);
         } else {
           auto it = singleNonBmp_.find(cp);
@@ -291,9 +292,10 @@ void FastDict::BuildFromDictList(
       uint32_t c0 = cps[0];
       int32_t cur = -1;
       if (c0 < 65536) {
-        if (multiRootBmp_[c0] < 0) multiRootBmp_[c0] = addNode();
-        cur = multiRootBmp_[c0];
-        if (dIdx < multiRootMinDictBmp_[c0]) multiRootMinDictBmp_[c0] = dIdx;
+        auto& be = bmp_[c0];
+        if (be.multiRoot < 0) be.multiRoot = addNode();
+        cur = be.multiRoot;
+        if (dIdx < be.multiRootMinDict) be.multiRootMinDict = dIdx;
       } else {
         auto it = multiRootNonBmp_.find(c0);
         if (it == multiRootNonBmp_.end()) {
@@ -398,15 +400,15 @@ MatchResult FastDict::MatchPrefix(const char* word, size_t len) const noexcept {
   int32_t nodeId = -1;
 
   if (c0 < 65536) {
-    const ValSpan& sv = singleBmp_[c0];
-    if (sv.len != kInvalidLen) {
+    const BmpEntry& be = bmp_[c0];
+    if (be.len != kInvalidLen) {
       best.matched = true;
       best.keyLength = c0len;
-      best.value = std::string_view(valueArena_.data() + sv.offset, sv.len);
-      bestDictIdx = sv.dictIdx;
+      best.value = std::string_view(valueArena_.data() + be.offset, be.len);
+      bestDictIdx = be.dictIdx;
     }
-    nodeId = multiRootBmp_[c0];
-    if (policy_ == GroupPolicy::ShortCircuit && bestDictIdx < multiRootMinDictBmp_[c0]) {
+    nodeId = be.multiRoot;
+    if (policy_ == GroupPolicy::ShortCircuit && bestDictIdx < be.multiRootMinDict) {
       return best;
     }
   } else {
