@@ -96,7 +96,7 @@
 
 > **小篆（`seal`）顯示提醒**：`t2seal` / `s2seal` 使用 Unicode 18.0 小篆區塊（`U+3D000–U+3FC3F`），需另行安裝支援該區塊的字型（例如開源的 [Sealie](https://github.com/iebb/sealie)）。一般將小篆畫在普通漢字碼位的字型無法正確顯示轉換結果。
 
-#### `--segmentation` 與 `--ambiguities` 實測範例（與官方 `v1.4.2.dev62` 輸出完全一致）
+#### `--segmentation` 與 `--ambiguities` 實測範例（與官方 `v1.4.2.dev67` 輸出完全一致）
 
 - **`--segmentation`（`tw2sp_jieba.json`）**
   ```bat
