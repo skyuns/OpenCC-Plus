@@ -1,6 +1,7 @@
 #include "fast_jieba.hpp"
 
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -14,11 +15,20 @@
 namespace opencc_plus {
 namespace {
 
-bool ParsePositiveDouble(const std::string& text, double& value) {
+bool ParseStrictDouble(const std::string& text, double& value) {
   if (text.empty()) return false;
-  char* end = nullptr;
-  double parsed = std::strtod(text.c_str(), &end);
-  if (end == text.c_str() || *end != '\0' || parsed <= 0.0) return false;
+  const char* begin = text.data();
+  const char* end = begin + text.size();
+  double parsed = 0.0;
+  auto [ptr, ec] = std::from_chars(begin, end, parsed);
+  if (ec != std::errc{} || ptr != end || !std::isfinite(parsed)) return false;
+  value = parsed;
+  return true;
+}
+
+bool ParsePositiveDouble(const std::string& text, double& value) {
+  double parsed = 0.0;
+  if (!ParseStrictDouble(text, parsed) || parsed <= 0.0) return false;
   value = parsed;
   return true;
 }
@@ -340,6 +350,9 @@ void FastJieba::LoadDictFromData(const std::string& dictData, bool isOcd2,
     std::sort(bn.children.begin(), bn.children.end(),
               [](const auto& a, const auto& b) { return a.first < b.first; });
     Node n;
+    if (bn.children.size() > UINT16_MAX) {
+      throw std::runtime_error("FastJieba trie node exceeds max edge count (65535)");
+    }
     n.edgeStart = static_cast<uint32_t>(edges_.size());
     n.edgeCount = static_cast<uint16_t>(bn.children.size());
     n.hasVal = bn.hasVal;
@@ -352,23 +365,11 @@ void FastJieba::LoadDictFromData(const std::string& dictData, bool isOcd2,
 }
 
 void FastJieba::LoadHmmModel(const std::string& modelPath) {
-  FILE* fp = OpenFileUtf8(modelPath, "rb");
-  if (!fp) {
-    throw std::runtime_error("Cannot open HMM model: " + modelPath);
-  }
-  std::fseek(fp, 0, SEEK_END);
-  long sz = std::ftell(fp);
-  std::fseek(fp, 0, SEEK_SET);
   std::string content;
-  if (sz > 0) {
-    content.resize(static_cast<size_t>(sz));
-    size_t got = std::fread(content.data(), 1, static_cast<size_t>(sz), fp);
-    if (got != static_cast<size_t>(sz)) {
-      std::fclose(fp);
-      throw std::runtime_error("Failed reading HMM model: " + modelPath);
-    }
+  std::string err;
+  if (!ReadEntireFileToBuffer(modelPath, content, err)) {
+    throw std::runtime_error("Cannot read HMM model: " + modelPath + " (" + err + ")");
   }
-  std::fclose(fp);
   LoadHmmModelFromData(content, modelPath);
 }
 
@@ -383,7 +384,9 @@ void FastJieba::LoadHmmModelFromData(const std::string& content, const std::stri
     throw std::runtime_error("HMM startProb count mismatch");
   }
   for (size_t j = 0; j < kStatusSum; ++j) {
-    startProb_[j] = std::atof(sp[j].c_str());
+    if (!ParseStrictDouble(sp[j], startProb_[j])) {
+      throw std::runtime_error("Invalid HMM startProb value: " + sp[j]);
+    }
   }
 
   for (size_t i = 0; i < kStatusSum; ++i) {
@@ -395,7 +398,9 @@ void FastJieba::LoadHmmModelFromData(const std::string& content, const std::stri
       throw std::runtime_error("HMM transProb count mismatch");
     }
     for (size_t j = 0; j < kStatusSum; ++j) {
-      transProb_[i][j] = std::atof(tp[j].c_str());
+      if (!ParseStrictDouble(tp[j], transProb_[i][j])) {
+        throw std::runtime_error("Invalid HMM transProb value: " + tp[j]);
+      }
     }
   }
 
@@ -412,7 +417,8 @@ void FastJieba::LoadHmmModelFromData(const std::string& content, const std::stri
       std::string valStr = item.substr(colon + 1);
       auto runes = DecodeRunes(ch);
       if (runes.size() != 1) continue;
-      double prob = std::atof(valStr.c_str());
+      double prob = 0.0;
+      if (!ParseStrictDouble(valStr, prob)) continue;
       uint32_t r = runes[0];
       if (r < 65536) {
         emitBmp_[y][r] = prob;
