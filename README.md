@@ -192,7 +192,7 @@
   - `.json` 設定管線（`normalization`、`segmentation`、`conversion_chain`、`group`、`inline`、`may_output_tofu`）語意與群組優先順序。
   - `fast_jieba` 演算法對齊 `BYVoid/OpenCC` 之 `JiebaSegmentation.cpp` + `cppjieba`（權重公式、`SPECIAL_SEPARATORS`、DAG+DP、Viterbi HMM），並相容新版 `jieba_merged.ocd2` 與舊版 `.utf8` 結巴詞典檔。
   - CLI 輸出規格：`--segmentation`、`--inspect`、`--ambiguities`（`def`／`lit`／`amb`／`end` JSONL）與 `--measured_result`。
-- **自行重新實作部分**：多執行緒智慧邊界切塊串流引擎、BMP 查找表 `FastDict`（合併緊湊 `BmpEntry` 降低快取未命中、含 SWAR ASCII 與 8 KiB BMP 候選位元圖跳過）、`fast_jieba` 零每句配置與短詞快路徑優化、多編碼自動偵測、以及 Win32 雙模式圖形介面。
+- **自行重新實作部分**：多執行緒智慧邊界切塊串流引擎、BMP 查找表 `FastDict`（合併緊湊 `BmpEntry` 降低快取未命中、含 SWAR ASCII 與 8 KiB BMP 候選位元圖跳過）、`fast_jieba` 零每句配置與短詞快路徑優化、多編碼自動偵測、Win32 雙模式圖形介面（含 **256 MB 虛擬捲軸大檔案文字轉換引擎**、有界 LCS 差異高亮／候選字互動，以及 DirectWrite 小篆預覽排版）。
 
 ---
 
